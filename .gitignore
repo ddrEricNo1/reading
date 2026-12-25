@@ -1,0 +1,8 @@
+# macOS
+.DS_Store
+
+# Obsidian ephemeral workspace & cache (keep core settings/snippets if desired)
+.obsidian/workspace.json
+.obsidian/workspace-mobile.json
+.obsidian/cache
+.trash/
