@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Efficient Pretrain">
+  <title>Efficient Pretrain · 阅读书架</title>
+  <link rel="stylesheet" href="assets/site.css">
+  <script>
+(function(){
+  var key = 'ep-theme';
+  var saved = localStorage.getItem(key);
+  if (saved) document.documentElement.setAttribute('data-theme', saved);
+  window.toggleTheme = function() {
+    var cur = document.documentElement.getAttribute('data-theme');
+    var dark = cur ? cur === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+    var next = dark ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem(key, next);
+  };
+})();
+</script>
+</head>
+<body>
+  <div class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="index.html">Efficient Pretrain</a>
+      <div class="topbar-actions">
+        
+        <button class="theme-btn" type="button" onclick="toggleTheme()">明暗切换</button>
+      </div>
+    </div>
+  </div>
+  <main>
+    <header class="hero">
+      <div class="eyebrow">Reading Shelf · Mac / iPad / iPhone</div>
+      <h1>Efficient Pretrain</h1>
+      <p class="subtitle">高效架构精读笔记（SSM / 线性注意力 / 稀疏注意力 / MoE）与每日大厂技术报告调研。支持 Safari「添加到主屏幕」离线风格阅读与自动深色模式。</p>
+    </header>
+
+    <div class="section-label">
+      <h2>架构精读系列</h2>
+      <span class="section-count">1 篇</span>
+    </div>
+    <div class="card-grid"><a class="entry-card" href="notes/01-mamba1-and-gpu-hardware.html"><div class="entry-meta"><span class="tag">精读笔记</span><span>约 14 分钟</span></div><div class="entry-title">Mamba-1 完整精读笔记：ODE 直觉、算法实现与现代 GPU 硬件底层</div><p class="entry-desc">经典 SSM（如 S4）的 (A, B, C, Δ) 全部与输入无关（LTI），虽能用 FFT 做卷积，但无法按当前 token 内容决定“记住还是跳过”（选择性复制、Induction Head 能力弱）。</p></a></div>
+
+    <div class="section-label">
+      <h2>每日论文与工程日报</h2>
+      <span class="section-count">1 期</span>
+    </div>
+    <div class="card-grid"><a class="entry-card" href="reports/2026-12-25.html"><div class="entry-meta"><span class="tag">每日调研</span><span>2026-12-25</span></div><div class="entry-title">高效架构日报 · 2026-12-25</div><p class="entry-desc">本期问题 长上下文训练中，稀疏选择省下的时间花到了哪里？当 loss 仍然正常时，如何判断快权重已经失稳？MoE 的专家负载该按什么粒度统计？</p></a></div>
+
+    <footer>
+      <span>更新于 2026-12-25</span>
+      <span>Built by scripts/build_site.py</span>
+    </footer>
+  </main>
+</body>
+</html>

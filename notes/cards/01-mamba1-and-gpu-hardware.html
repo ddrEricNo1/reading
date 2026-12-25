@@ -1,0 +1,42 @@
+<section class="visual-card">
+  <div class="visual-card-title">核心图解速览 · ODE 水箱模型 × H100 Roofline 瓶颈</div>
+  <div class="visual-scroll">
+    <svg viewBox="0 0 700 185" width="700" height="185" style="max-width:100%;height:auto;display:block;" xmlns="http://www.w3.org/2000/svg">
+      <!-- Left: ODE Tank -->
+      <rect x="6" y="8" width="320" height="170" rx="8" fill="var(--code-bg)" stroke="var(--border)"/>
+      <text x="18" y="28" font-size="12" font-weight="700" fill="var(--fg)">1. ODE 水箱：dh/dt = A·h + B·x</text>
+      <rect x="64" y="66" width="84" height="74" rx="6" fill="var(--surface)" stroke="var(--fg)" stroke-width="1.4"/>
+      <rect x="66" y="96" width="80" height="42" rx="4" fill="var(--accent)" fill-opacity="0.22"/>
+      <line x1="66" y1="96" x2="146" y2="96" stroke="var(--accent)" stroke-width="1.6"/>
+      <text x="106" y="122" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--fg)">状态 h(t)</text>
+      <line x1="106" y1="44" x2="106" y2="90" stroke="var(--accent)" stroke-width="1.8" stroke-dasharray="3,3"/>
+      <text x="16" y="54" font-size="10.5" fill="var(--accent)">注水 B·x(t)</text>
+      <line x1="148" y1="126" x2="188" y2="126" stroke="var(--warn)" stroke-width="1.8"/>
+      <text x="194" y="124" font-size="10.5" font-weight="600" fill="var(--warn)">漏水 A·h (A&lt;0)</text>
+      <text x="194" y="140" font-size="10" fill="var(--muted)">0 &lt; exp(Δ·A) &lt; 1</text>
+      <line x1="148" y1="86" x2="188" y2="86" stroke="var(--accent)" stroke-width="1.6"/>
+      <text x="194" y="90" font-size="10.5" fill="var(--fg)">读出 y = C·h</text>
+      <text x="18" y="164" font-size="10.5" fill="var(--muted)">Δ→0 跳过噪声；Δ→∞ 清旧重写（两者死耦合）</text>
+
+      <!-- Right: H100 Roofline -->
+      <rect x="342" y="8" width="352" height="170" rx="8" fill="var(--code-bg)" stroke="var(--border)"/>
+      <text x="354" y="28" font-size="12" font-weight="700" fill="var(--fg)">2. H100 Roofline：为何 Mamba-1 吃不满 Tensor Core</text>
+      <line x1="396" y1="142" x2="678" y2="142" stroke="var(--border)" stroke-width="1.2"/>
+      <line x1="396" y1="42" x2="396" y2="142" stroke="var(--border)" stroke-width="1.2"/>
+      <!-- BF16 TC roof -->
+      <polyline points="396,142 560,52 676,52" fill="none" stroke="var(--accent)" stroke-width="2.2"/>
+      <!-- FP32 CUDA roof -->
+      <polyline points="452,111 676,111" fill="none" stroke="var(--warn)" stroke-width="1.8" stroke-dasharray="5,3"/>
+      <text x="390" y="56" text-anchor="end" font-size="9.5" fill="var(--muted)">989TF</text>
+      <text x="390" y="114" text-anchor="end" font-size="9.5" fill="var(--muted)">67TF</text>
+      <text x="452" y="156" text-anchor="middle" font-size="9.5" fill="var(--muted)">20 F/B</text>
+      <text x="560" y="156" text-anchor="middle" font-size="9.5" fill="var(--muted)">295 F/B</text>
+      <text x="645" y="156" text-anchor="middle" font-size="9.5" fill="var(--muted)">AI (F/B)</text>
+      <circle cx="478" cy="114" r="4.5" fill="var(--warn)"/>
+      <text x="488" y="128" font-size="10" font-weight="650" fill="var(--warn)">Mamba-1 扫描 (~30 F/B)</text>
+      <circle cx="602" cy="56" r="4.5" fill="var(--accent)"/>
+      <text x="536" y="75" font-size="10" font-weight="650" fill="var(--accent)">Mamba-2 / GDN 分块 GEMM</text>
+      <text x="354" y="170" font-size="10.2" fill="var(--muted)">Ā[d,n] 锁死 d 与 n 维度 → 无公共收缩维 K → 锁死 CUDA Core</text>
+    </svg>
+  </div>
+</section>
