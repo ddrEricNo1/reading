@@ -1,0 +1,41 @@
+<section class="visual-card">
+  <div class="visual-card-title">核心图解速览 · TP（切权重维 D）vs CP（切序列维 L）</div>
+  <div class="visual-scroll">
+    <svg viewBox="0 0 700 185" width="700" height="185" style="max-width:100%;height:auto;display:block;" xmlns="http://www.w3.org/2000/svg">
+      <!-- Left: TP -->
+      <rect x="6" y="8" width="332" height="170" rx="8" fill="var(--code-bg)" stroke="var(--border)"/>
+      <text x="18" y="28" font-size="12" font-weight="700" fill="var(--fg)">1. TP 张量并行（切 D/H 维 · 机内 NVLink）</text>
+      <rect x="18" y="68" width="52" height="44" rx="5" fill="var(--surface)" stroke="var(--fg)"/>
+      <text x="44" y="94" text-anchor="middle" font-size="11" font-weight="700" fill="var(--fg)">X</text>
+      <rect x="86" y="44" width="144" height="38" rx="5" fill="var(--surface-2)" stroke="var(--accent)"/>
+      <text x="158" y="60" text-anchor="middle" font-size="10.5" font-weight="650" fill="var(--accent)">GPU0: 列切 W₁⁽⁰⁾ → 行切 W₂⁽⁰⁾</text>
+      <text x="158" y="75" text-anchor="middle" font-size="9.5" fill="var(--muted)">前半头独立算 (0通信)</text>
+      <rect x="86" y="96" width="144" height="38" rx="5" fill="var(--surface-2)" stroke="var(--accent)"/>
+      <text x="158" y="112" text-anchor="middle" font-size="10.5" font-weight="650" fill="var(--accent)">GPU1: 列切 W₁⁽¹⁾ → 行切 W₂⁽¹⁾</text>
+      <text x="158" y="127" text-anchor="middle" font-size="9.5" fill="var(--muted)">后半头独立算 (0通信)</text>
+      <rect x="246" y="64" width="80" height="50" rx="6" fill="var(--warn-soft)" stroke="var(--warn)"/>
+      <text x="286" y="85" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--warn)">AllReduce</text>
+      <text x="286" y="102" text-anchor="middle" font-size="9.5" fill="var(--fg)">Y⁽⁰⁾ + Y⁽¹⁾</text>
+      <text x="18" y="162" font-size="10.2" fill="var(--muted)">每子层 1 次同步 → TP 通常 ≤ 8（锁机内）</text>
+
+      <!-- Right: CP -->
+      <rect x="352" y="8" width="342" height="170" rx="8" fill="var(--code-bg)" stroke="var(--border)"/>
+      <text x="364" y="28" font-size="12" font-weight="700" fill="var(--fg)">2. CP 上下文并行（切序列 L 维 · 长文核心）</text>
+      <rect x="364" y="42" width="74" height="28" rx="4" fill="var(--surface-2)" stroke="var(--accent)"/>
+      <text x="401" y="60" text-anchor="middle" font-size="10" font-weight="650" fill="var(--accent)">G0: 0..128K</text>
+      <rect x="446" y="42" width="74" height="28" rx="4" fill="var(--surface-2)" stroke="var(--accent)"/>
+      <text x="483" y="60" text-anchor="middle" font-size="10" font-weight="650" fill="var(--accent)">G1: ..256K</text>
+      <rect x="528" y="42" width="74" height="28" rx="4" fill="var(--surface-2)" stroke="var(--accent)"/>
+      <text x="565" y="60" text-anchor="middle" font-size="10" font-weight="650" fill="var(--accent)">G2: ..384K</text>
+      <rect x="610" y="42" width="74" height="28" rx="4" fill="var(--surface-2)" stroke="var(--accent)"/>
+      <text x="647" y="60" text-anchor="middle" font-size="10" font-weight="650" fill="var(--accent)">G3: ..512K</text>
+
+      <rect x="364" y="82" width="320" height="32" rx="5" fill="var(--warn-soft)" stroke="var(--warn)"/>
+      <text x="524" y="102" text-anchor="middle" font-size="10.5" fill="var(--fg)"><tspan font-weight="700" fill="var(--warn)">全注意力 Ring CP</tspan>：传全量 KV (GB级, O(L)) + 需 Zig-Zag</text>
+
+      <rect x="364" y="122" width="320" height="32" rx="5" fill="var(--surface)" stroke="var(--accent)" stroke-width="1.4"/>
+      <text x="524" y="142" text-anchor="middle" font-size="10.5" fill="var(--fg)"><tspan font-weight="700" fill="var(--accent)">线性/SSM CP</tspan>：只传压缩状态 H (MB级, O(1)) · 天然均衡</text>
+      <text x="364" y="170" font-size="10.2" fill="var(--muted)">MLP/Norm 零通信，跨卡仅发生在序列混合层</text>
+    </svg>
+  </div>
+</section>

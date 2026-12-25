@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Efficient Pretrain">
+  <title>分布式并行基础笔记：TP（张量并行）与 CP（上下文并行）</title>
+  <link rel="stylesheet" href="../assets/site.css">
+  <script>
+(function(){
+  var key = 'ep-theme';
+  var saved = localStorage.getItem(key);
+  if (saved) document.documentElement.setAttribute('data-theme', saved);
+  window.toggleTheme = function() {
+    var cur = document.documentElement.getAttribute('data-theme');
+    var dark = cur ? cur === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+    var next = dark ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem(key, next);
+  };
+})();
+</script>
+</head>
+<body>
+  <div class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="../index.html">Efficient Pretrain</a>
+      <div class="topbar-actions">
+        <a class="nav-pill" href="../index.html">← 目录</a>
+        <button class="theme-btn" type="button" onclick="toggleTheme()">明暗切换</button>
+      </div>
+    </div>
+  </div>
+  <main>
+<header class="hero"><div class="eyebrow">Architecture Note · 约 10 分钟阅读</div><h1>分布式并行基础笔记：TP（张量并行）与 CP（上下文并行）</h1></header>
+<details class="toc" open><summary>目录导航（4 节）</summary><ul><li><a href="#s1">一、先在 5D 并行全景图里定位 TP 和 CP</a></li><li><a href="#s2">二、TP（Tensor Parallelism，张量并行）</a></li><li><a href="#s3">三、CP（Context Parallelism，上下文并行）</a></li><li><a href="#s4">四、TP vs CP 速查对比与真实大集群配法</a></li></ul></details>
+<section class="visual-card">
+  <div class="visual-card-title">核心图解速览 · TP（切权重维 D）vs CP（切序列维 L）</div>
+  <div class="visual-scroll">
+    <svg viewBox="0 0 700 185" width="700" height="185" style="max-width:100%;height:auto;display:block;" xmlns="http://www.w3.org/2000/svg">
+      <!-- Left: TP -->
+      <rect x="6" y="8" width="332" height="170" rx="8" fill="var(--code-bg)" stroke="var(--border)"/>
+      <text x="18" y="28" font-size="12" font-weight="700" fill="var(--fg)">1. TP 张量并行（切 D/H 维 · 机内 NVLink）</text>
+      <rect x="18" y="68" width="52" height="44" rx="5" fill="var(--surface)" stroke="var(--fg)"/>
+      <text x="44" y="94" text-anchor="middle" font-size="11" font-weight="700" fill="var(--fg)">X</text>
+      <rect x="86" y="44" width="144" height="38" rx="5" fill="var(--surface-2)" stroke="var(--accent)"/>
+      <text x="158" y="60" text-anchor="middle" font-size="10.5" font-weight="650" fill="var(--accent)">GPU0: 列切 W₁⁽⁰⁾ → 行切 W₂⁽⁰⁾</text>
+      <text x="158" y="75" text-anchor="middle" font-size="9.5" fill="var(--muted)">前半头独立算 (0通信)</text>
+      <rect x="86" y="96" width="144" height="38" rx="5" fill="var(--surface-2)" stroke="var(--accent)"/>
+      <text x="158" y="112" text-anchor="middle" font-size="10.5" font-weight="650" fill="var(--accent)">GPU1: 列切 W₁⁽¹⁾ → 行切 W₂⁽¹⁾</text>
+      <text x="158" y="127" text-anchor="middle" font-size="9.5" fill="var(--muted)">后半头独立算 (0通信)</text>
+      <rect x="246" y="64" width="80" height="50" rx="6" fill="var(--warn-soft)" stroke="var(--warn)"/>
+      <text x="286" y="85" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--warn)">AllReduce</text>
+      <text x="286" y="102" text-anchor="middle" font-size="9.5" fill="var(--fg)">Y⁽⁰⁾ + Y⁽¹⁾</text>
+      <text x="18" y="162" font-size="10.2" fill="var(--muted)">每子层 1 次同步 → TP 通常 ≤ 8（锁机内）</text>
+
+      <!-- Right: CP -->
+      <rect x="352" y="8" width="342" height="170" rx="8" fill="var(--code-bg)" stroke="var(--border)"/>
+      <text x="364" y="28" font-size="12" font-weight="700" fill="var(--fg)">2. CP 上下文并行（切序列 L 维 · 长文核心）</text>
+      <rect x="364" y="42" width="74" height="28" rx="4" fill="var(--surface-2)" stroke="var(--accent)"/>
+      <text x="401" y="60" text-anchor="middle" font-size="10" font-weight="650" fill="var(--accent)">G0: 0..128K</text>
+      <rect x="446" y="42" width="74" height="28" rx="4" fill="var(--surface-2)" stroke="var(--accent)"/>
+      <text x="483" y="60" text-anchor="middle" font-size="10" font-weight="650" fill="var(--accent)">G1: ..256K</text>
+      <rect x="528" y="42" width="74" height="28" rx="4" fill="var(--surface-2)" stroke="var(--accent)"/>
+      <text x="565" y="60" text-anchor="middle" font-size="10" font-weight="650" fill="var(--accent)">G2: ..384K</text>
+      <rect x="610" y="42" width="74" height="28" rx="4" fill="var(--surface-2)" stroke="var(--accent)"/>
+      <text x="647" y="60" text-anchor="middle" font-size="10" font-weight="650" fill="var(--accent)">G3: ..512K</text>
+
+      <rect x="364" y="82" width="320" height="32" rx="5" fill="var(--warn-soft)" stroke="var(--warn)"/>
+      <text x="524" y="102" text-anchor="middle" font-size="10.5" fill="var(--fg)"><tspan font-weight="700" fill="var(--warn)">全注意力 Ring CP</tspan>：传全量 KV (GB级, O(L)) + 需 Zig-Zag</text>
+
+      <rect x="364" y="122" width="320" height="32" rx="5" fill="var(--surface)" stroke="var(--accent)" stroke-width="1.4"/>
+      <text x="524" y="142" text-anchor="middle" font-size="10.5" fill="var(--fg)"><tspan font-weight="700" fill="var(--accent)">线性/SSM CP</tspan>：只传压缩状态 H (MB级, O(1)) · 天然均衡</text>
+      <text x="364" y="170" font-size="10.2" fill="var(--muted)">MLP/Norm 零通信，跨卡仅发生在序列混合层</text>
+    </svg>
+  </div>
+</section>
+
+<blockquote><p>在读 Mamba-1 / Mamba-2、原生稀疏注意力（MSA2 / NSA）以及 MoE 技术报告时，<strong>TP</strong> 和 <strong>CP</strong> 是最高频出现的两个并行维度。本笔记用最直观的张量切分视角讲透它们分别切什么、通信什么，以及不同架构（全注意力 / 稀疏注意力 / 线性注意力与 SSM）在它们下面的工程代价。</p></blockquote>
+<hr>
+<h2 id="s1">一、先在 5D 并行全景图里定位 TP 和 CP</h2>
+<p>训练一个大模型时，激活张量通常有 <code>(B, L, D)</code> 三个核心维度，模型还有层数 <code>Layers</code> 和 MoE 专家数 <code>E</code>——五种并行恰好分别沿五个维度切分：</p>
+<div class="table-wrap"><table><thead><tr><th>并行方式</th><th>切分维度</th><th>每张卡存什么</th><th>典型通信原语</th><th>主要解决什么瓶颈</th></tr></thead><tbody><tr><td><strong>DP</strong>（Data Parallel / ZeRO / FSDP）</td><td>Batch 维 <code>B</code></td><td>完整（或分片）权重 + 不同样本</td><td><code>AllReduce</code> / <code>ReduceScatter + AllGather</code></td><td>扩大总吞吐、凑大 Global Batch</td></tr><tr><td><strong>PP</strong>（Pipeline Parallel）</td><td>层数 <code>Layers</code></td><td>连续若干层</td><td>点对点 <code>Send / Recv</code>（激活/梯度）</td><td>跨多台机器放下超大层数模型</td></tr><tr><td><strong>TP</strong>（Tensor Parallel）</td><td><strong>隐藏维 / 头维 <code>D, H</code></strong></td><td><strong>单层权重矩阵的 1/TP</strong></td><td>每层多次 <strong><code>AllReduce</code></strong></td><td><strong>单卡放不下权重</strong> &amp; <strong>降低推理延迟</strong></td></tr><tr><td><strong>CP</strong>（Context Parallel）</td><td><strong>序列长度维 <code>L</code></strong></td><td>完整权重 + <strong>单条长样本的 1/CP 片段</strong></td><td>Ring <code>Send/Recv</code> / <code>All-to-All</code> / <strong>状态传递</strong></td><td><strong>单条超长序列的激活/KV 撑爆单卡显存</strong></td></tr><tr><td><strong>EP</strong>（Expert Parallel）</td><td>MoE 专家维 <code>E</code></td><td>完整共享层 + 1/EP 个专家</td><td><code>All-to-All</code>（或 FacetMoE 的 <code>AllGather/RS</code>）</td><td>放得下数百个 MoE 专家</td></tr></tbody></table></div>
+<blockquote><p><strong>易混术语辨析：<code>Megatron-SP</code> vs <code>CP</code></strong></p><p>论文里有时会同时出现 <strong>SP（Sequence Parallelism）</strong> 和 <strong>CP（Context Parallelism）</strong>：</p><p>- <strong>Megatron-SP</strong> 通常指依附在 <strong>TP 组内部</strong> 的小技巧——在 TP 切不开的 <code>LayerNorm / Dropout / 残差</code> 处临时沿 <code>L</code> 切分以省激活显存，把 <code>AllReduce</code> 拆成 <code>ReduceScatter + AllGather</code>，它并不跨出 TP 组，也不切分 Attention 的序列计算。</p><p>- <strong>CP（Context Parallelism）</strong> 才是真正沿序列长度 <code>L</code> 切分<strong>整个前反向计算（含 Attention / SSM）</strong>的独立并行维度，专门用于 64K / 128K / 512K / 1M 超长上下文训练。</p></blockquote>
+<hr>
+<h2 id="s2">二、TP（Tensor Parallelism，张量并行）</h2>
+<h3>1. 核心机制：Megatron-LM 的“列切 + 行切”套路</h3>
+<p>如果把单个线性层 <code>Y = X · W</code> 随便切开，算完一层就得通信一次，代价太高。Megatron-LM 利用神经网络成对出现的两层线性投影（MLP 的 <code>Up + Down</code>，或 Attention 的 <code>QKV + Out</code>），把通信压到<strong>每两层才做 1 次 <code>AllReduce</code></strong>：</p>
+<div class="code-block"><div class="code-lang">text</div><pre><code>假设 TP = 2（GPU 0 和 GPU 1），完整输入 X: (B, L, D)
+
+1) 第一层按列切（Column Parallel）：W₁ = [ W₁⁽⁰⁾ | W₁⁽¹⁾ ]
+   GPU 0 算：Z⁽⁰⁾ = σ( X · W₁⁽⁰⁾ )     ← 逐元素激活 σ 或各头独立 Attention，零通信！
+   GPU 1 算：Z⁽¹⁾ = σ( X · W₁⁽¹⁾ )
+
+2) 第二层按行切（Row Parallel）：W₂ = [ W₂⁽⁰⁾ ; W₂⁽¹⁾ ]
+   GPU 0 算：Y⁽⁰⁾ = Z⁽⁰⁾ · W₂⁽⁰⁾
+   GPU 1 算：Y⁽¹⁾ = Z⁽¹⁾ · W₂⁽¹⁾
+
+3) 汇总（仅 1 次通信）：
+   AllReduce(Sum) ──▶ Y = Y⁽⁰⁾ + Y⁽¹⁾ = Z⁽⁰⁾·W₂⁽⁰⁾ + Z⁽¹⁾·W₂⁽¹⁾</code></pre></div>
+<h3>2. 工程特点与硬限制</h3>
+<ul><li><strong>通信高频且卡在关键路径</strong>：标准 Transformer 每层要做 <strong>2 次前向 AllReduce</strong>（Attention 1 次 + MLP 1 次）+ <strong>2 次反向 AllReduce</strong>，通信直接卡在下一层依赖上，极难完全掩盖。</li><li><strong>硬件铁律：<code>TP ≤ 8</code>（锁在单机 NVLink 内）</strong>：机内 NVLink 带宽高达 900 GB/s（H100），而跨机 InfiniBand 只有 50–100 GB/s；TP 一旦跨机，GPU 利用率（MFU）会断崖下跌。</li></ul>
+<h3>3. 直接联系到 Mamba-1 vs Mamba-2</h3>
+<ul><li><strong>Mamba-1 为什么不友好 TP？</strong> Mamba-1 先 <code>in_proj</code> 切分出 <code>x</code>，过完 <code>conv1d</code> 后还要再过一层 <code>x_proj</code> 投影出跨全部通道共享的 <code>B, C</code> 和低秩 <code>dt_rank</code>——为了算完整 <code>B, C, Δ</code>，中间还要额外同步，打破了“列切 + 行切 = 1 次 AllReduce”的简洁性。</li><li><strong>Mamba-2 怎么彻底解决 TP？</strong></li></ul>
+<ol><li><code>in_proj</code> 改成<strong>一次大并行投影</strong> <code>[z, x, B, C, dt]</code>，直接像 Attention 的 <code>QKV</code> 一样按头<strong>列切分</strong>；</li><li>每个头独立跑 SSD，零跨卡通信；</li><li><code>out_proj</code> 前用 <strong>Group RMSNorm</strong>（按头分组各自算均值方差，<strong>不需要跨卡同步统计量</strong>）；</li><li><code>out_proj</code> <strong>行切分</strong>，整层只需 <strong>1 次 AllReduce</strong>！</li></ol>
+<hr>
+<h2 id="s3">三、CP（Context Parallelism，上下文并行）</h2>
+<h3>1. 为什么有了 TP 还需要 CP？</h3>
+<p>假设你在训一个 8B 小模型（权重只占 16 GB，根本不需要 TP），但现在要把上下文拉到 <strong>512K tokens</strong>。单条样本的中间激活 + Attention KV 轻松突破 <strong>100+ GB</strong>，单张 80 GB 卡直接 OOM。</p>
+<p>这时必须启用 <strong>CP</strong>：把模型权重完整留在每张卡上，但把<strong>同一条长序列沿长度维 <code>L</code> 切成 <code>CP</code> 段</strong>（例如 512K 切成 4 张卡，每卡只拿 128K tokens）：</p>
+<div class="code-block"><div class="code-lang">text</div><pre><code>单条超长序列 L = 512K, CP = 4：
+  GPU 0 持有: X[0     .. 128K)
+  GPU 1 持有: X[128K  .. 256K)
+  GPU 2 持有: X[256K  .. 384K)
+  GPU 3 持有: X[384K  .. 512K)</code></pre></div>
+<p>切完之后，<strong>MLP、LayerNorm、Embedding、线性投影全都是逐 token 独立的（0 通信！）</strong>；唯一需要跨卡通信的，就是<strong>需要看到历史 token 的序列混合层（Attention / 稀疏注意力 / 线性注意力 &amp; SSM）</strong>。</p>
+<h3>2. 三大架构在 CP 下的通信代价对比（最核心的工程差异！）</h3>
+<h4>① 标准全注意力（Softmax Attention）：重通信 + 负载不均</h4>
+<ul><li><strong>Ring Attention</strong>：每张卡握住本地 <code>Qᵢ</code>，把本地的 <code>Kᵢ, Vᵢ</code> 沿环形链路一跳跳传给其余所有卡，边算局部 Attention 边传下一块 KV。<ul><li><strong>通信量</strong>：<code>O(L · d_kv)</code>，随序列长度 <code>L</code> 线性暴涨（512K 下单层就要传数 GB KV）。</li><li><strong>因果掩码负载不均坑</strong>：因为有因果掩码，GPU 0（前 128K）几乎不用看后面 384K，算力只有 GPU 3（最后 128K）的几分之一！工程上必须采用 <strong>Zig-Zag / Striped 交错切分</strong>（把最前面和最后面的块配对放同一张卡）才能把负载拉平。</li></ul></li><li><strong>DeepSpeed Ulysses</strong>：用 <code>All-to-All</code> 把 <code>(L/CP, H)</code> 临时转置成 <code>(L, H/CP)</code>（每卡算完整长度、但只算几个头），算完再 <code>All-to-All</code> 转回来。通信总量小，但并行度受限于 KV 头数 <code>CP ≤ H_kv</code>（现代 GQA 模型 KV 头只有 4 或 8 个，CP 很难再往上扩）。</li></ul>
+<h4>② 原生稀疏注意力（如 MiniMax MSA2 / NSA）：按需剪枝 KV 通信</h4>
+<ul><li>既然每个 Query 最终只看 Top-k 块 KV，就不该傻傻做全量 Ring / AllGather。</li><li>例如 <strong>MiniMax MSA2</strong>（日报第 01 篇）在 512K、CP=64 下，仅靠因果掩码与拼接样本边界就能比全量 AllGather 少传 <strong>68.7%</strong> KV，结合 Top-k 并集裁剪最高可省 <strong>79.6%</strong>。</li></ul>
+<h4>③ 线性注意力 / SSM（Mamba-2 / GDN / KDA）：常数级通信的降维打击！</h4>
+<ul><li>线性注意力和 SSM 根本<strong>不需要把历史几万个 token 的 <code>K, V</code> 传给下一张卡</strong>！</li><li>每张卡 <code>i</code> 先独立在本地算完自己 128K token 的<strong>局部压缩状态 <code>H_local[i] ∈ ℝ^(H × N × P)</code></strong> 与整段总衰减 <code>a_seg[i]</code>，然后卡与卡之间只传递这个<strong>固定大小的边界状态矩阵 <code>H</code></strong>：</li></ul>
+<div class="code-block"><div class="code-lang">text</div><pre><code>线性注意力 / SSM 的 CP 跨卡状态传递：
+  1) 各卡并行算本地 chunk 末状态 H_local[i]  (无通信)
+  2) 跨卡接力（仅传 H，大小固定 O(H·N·P)）：
+       GPU 0 ──[H₀: ~数 MB]──▶ GPU 1 ──[H₁: ~数 MB]──▶ GPU 2 ──[H₂: ~数 MB]──▶ GPU 3
+  3) 各卡拿到真实入块状态 H_prev[i] 后，独立修正本卡全部输出 Y_off[i]  (无通信)</code></pre></div>
+<ul><li><strong>通信量对比</strong>：512K 长文下，全注意力 CP 传的是 <strong>GB 级 KV</strong>，线性注意力 CP 只传 <strong>MB 级压缩状态 <code>H</code></strong>（通信量与长度 <code>L</code> 无关，小 2–3 个数量级），而且每张卡计算量<strong>天然 100% 均匀</strong>，完全不需要 Zig-Zag 折腾！</li></ul>
+<hr>
+<h2 id="s4">四、TP vs CP 速查对比与真实大集群配法</h2>
+<div class="table-wrap"><table><thead><tr><th>对比维度</th><th>TP（张量并行）</th><th>CP（上下文并行）</th></tr></thead><tbody><tr><td><strong>切分对象</strong></td><td>权重矩阵 &amp; 头维度（<code>D, H</code>）</td><td>序列长度（<code>L</code>）</td></tr><tr><td><strong>每卡存完整权重吗？</strong></td><td>否（只存 <code>1/TP</code>）</td><td>是（配合 ZeRO/FSDP 时再分片）</td></tr><tr><td><strong>核心解决什么</strong></td><td>模型太大单卡放不下 / 推理压延迟</td><td>序列太长激活与 KV 撑爆显存</td></tr><tr><td><strong>通信频率与位置</strong></td><td>极高（每层 2 次前向 + 2 次反向 AllReduce）</td><td>仅发生在 Attention / SSM 序列混合层</td></tr><tr><td><strong>典型硬件域</strong></td><td><strong>机内 NVLink（通常 <code>TP = 2, 4, 8</code>）</strong></td><td><strong>机内或跨机 IB（如 <code>CP = 4, 8, 16, 64</code>）</strong></td></tr><tr><td><strong>对线性/SSM 的特殊影响</strong></td><td>要求并行投影 + GroupNorm（Mamba-2 专门为此改架构）</td><td><strong>超级利好</strong>：只传常数边界状态 <code>H</code>，无负载不均</td></tr></tbody></table></div>
+<h3>工业界典型 5D 组合直觉（例如 64 卡训练 128K 长文模型）</h3>
+<ul><li><strong>最内层（机内最快互联 NVLink）</strong>：放 <strong><code>TP = 4</code> 或 <code>8</code></strong>（扛最高频的 AllReduce）和/或机内 <strong><code>CP</code></strong>；</li><li><strong>次内层（高带宽 IB）</strong>：放 <strong><code>CP</code></strong>（长上下文阶段开大，如 4K 预训练 <code>CP = 1</code>，切到 128K/512K 退火阶段开 <code>CP = 8 ~ 64</code>）和 <strong><code>EP</code></strong>（MoE 专家并行）；</li><li><strong>最外层（通信最轻或最易掩盖）</strong>：放 <strong><code>PP</code></strong>（点对点传激活）和 <strong><code>DP / FSDP</code></strong>（梯度异步 overlap）。</li></ul>
+<footer><span>Efficient Pretrain · 精读笔记</span><a href="../index.html">← 返回目录</a></footer>
+  </main>
+</body>
+</html>
