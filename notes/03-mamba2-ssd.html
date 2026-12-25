@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Efficient Pretrain">
+  <title>Mamba-2 完整精读笔记：对照 Mamba-1 的五大手术、SSD 对偶与分块矩阵乘</title>
+  <link rel="stylesheet" href="../assets/site.css">
+  <script>
+(function(){
+  var key = 'ep-theme';
+  var saved = localStorage.getItem(key);
+  if (saved) document.documentElement.setAttribute('data-theme', saved);
+  window.toggleTheme = function() {
+    var cur = document.documentElement.getAttribute('data-theme');
+    var dark = cur ? cur === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+    var next = dark ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem(key, next);
+  };
+})();
+</script>
+</head>
+<body>
+  <div class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="../index.html">Efficient Pretrain</a>
+      <div class="topbar-actions">
+        <a class="nav-pill" href="../index.html">← 目录</a>
+        <button class="theme-btn" type="button" onclick="toggleTheme()">明暗切换</button>
+      </div>
+    </div>
+  </div>
+  <main>
+<header class="hero"><div class="eyebrow">Architecture Note · 约 14 分钟阅读</div><h1>Mamba-2 完整精读笔记：对照 Mamba-1 的五大手术、SSD 对偶与分块矩阵乘</h1></header>
+<details class="toc" open><summary>目录导航（6 节）</summary><ul><li><a href="#s1">一、逐项对比：Mamba-1 的五大问题，Mamba-2 如何解决？</a></li><li><a href="#s2">二、单步递推公式与 Block 结构对比（Mamba-1 → Mamba-2）</a></li><li><a href="#s3">三、核心数学突破：SSD 对偶与 Chunkwise 四步矩阵分解</a></li><li><a href="#s4">四、官方 Listing 1 极简 PyTorch 实现与 `segsum` 精度防线</a></li><li><a href="#s5">五、原论文核心实验数据（`arXiv:2405.21060`）</a></li><li><a href="#s6">六、Mamba-2 仍未解决的 4 个核心问题（指向下一代）</a></li></ul></details>
+<section class="visual-card">
+  <div class="visual-card-title">核心图解速览 · SSD 对偶与 Chunkwise 四步分解（3 步 Tensor Core + 1 步超短扫描）</div>
+  <div class="visual-scroll">
+    <svg viewBox="0 0 700 192" width="700" height="192" style="max-width:100%;height:auto;display:block;" xmlns="http://www.w3.org/2000/svg">
+      <!-- Left: 4x4 block lower-triangular matrix -->
+      <rect x="6" y="8" width="212" height="176" rx="8" fill="var(--code-bg)" stroke="var(--border)"/>
+      <text x="18" y="27" font-size="11.5" font-weight="700" fill="var(--fg)">M = L ⊙ (C·Bᵀ) 分块分解</text>
+      <g font-family="var(--font-mono, monospace)" font-size="9" text-anchor="middle">
+        <rect x="26"  y="38" width="36" height="30" rx="3" fill="var(--accent)" fill-opacity="0.28" stroke="var(--accent)"/>
+        <text x="44"  y="56" fill="var(--fg)" font-weight="700">Diag</text>
+        <rect x="66"  y="38" width="36" height="30" rx="3" fill="var(--surface-2)" stroke="var(--border)" stroke-dasharray="2,2"/>
+        <rect x="106" y="38" width="36" height="30" rx="3" fill="var(--surface-2)" stroke="var(--border)" stroke-dasharray="2,2"/>
+        <rect x="146" y="38" width="36" height="30" rx="3" fill="var(--surface-2)" stroke="var(--border)" stroke-dasharray="2,2"/>
+        <text x="124" y="56" fill="var(--muted)">0 (因果)</text>
+
+        <rect x="26"  y="72" width="36" height="30" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-dasharray="2,1"/>
+        <text x="44"  y="90" fill="var(--accent)" font-weight="700">低秩</text>
+        <rect x="66"  y="72" width="36" height="30" rx="3" fill="var(--accent)" fill-opacity="0.28" stroke="var(--accent)"/>
+        <text x="84"  y="90" fill="var(--fg)" font-weight="700">Diag</text>
+        <rect x="106" y="72" width="36" height="30" rx="3" fill="var(--surface-2)" stroke="var(--border)" stroke-dasharray="2,2"/>
+        <rect x="146" y="72" width="36" height="30" rx="3" fill="var(--surface-2)" stroke="var(--border)" stroke-dasharray="2,2"/>
+
+        <rect x="26"  y="106" width="36" height="30" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-dasharray="2,1"/>
+        <text x="44"  y="124" fill="var(--accent)" font-weight="700">低秩</text>
+        <rect x="66"  y="106" width="36" height="30" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-dasharray="2,1"/>
+        <text x="84"  y="124" fill="var(--accent)" font-weight="700">低秩</text>
+        <rect x="106" y="106" width="36" height="30" rx="3" fill="var(--accent)" fill-opacity="0.28" stroke="var(--accent)"/>
+        <text x="124" y="124" fill="var(--fg)" font-weight="700">Diag</text>
+        <rect x="146" y="106" width="36" height="30" rx="3" fill="var(--surface-2)" stroke="var(--border)" stroke-dasharray="2,2"/>
+
+        <rect x="26"  y="140" width="36" height="30" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-dasharray="2,1"/>
+        <text x="44"  y="158" fill="var(--accent)" font-weight="700">低秩</text>
+        <rect x="66"  y="140" width="36" height="30" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-dasharray="2,1"/>
+        <text x="84"  y="158" fill="var(--accent)" font-weight="700">低秩</text>
+        <rect x="106" y="140" width="36" height="30" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-dasharray="2,1"/>
+        <text x="124" y="158" fill="var(--accent)" font-weight="700">低秩</text>
+        <rect x="146" y="140" width="36" height="30" rx="3" fill="var(--accent)" fill-opacity="0.28" stroke="var(--accent)"/>
+        <text x="164" y="158" fill="var(--fg)" font-weight="700">Diag</text>
+      </g>
+
+      <!-- Right: 4 steps -->
+      <rect x="230" y="8" width="464" height="176" rx="8" fill="var(--code-bg)" stroke="var(--border)"/>
+      <text x="242" y="27" font-size="11.5" font-weight="700" fill="var(--fg)">Chunkwise SSD 四步流水线（Q = 64，复杂度 O(L·(Q+N)·P)）</text>
+
+      <rect x="242" y="38" width="440" height="30" rx="5" fill="var(--surface)" stroke="var(--accent)"/>
+      <text x="252" y="57" font-size="10.8" fill="var(--fg)"><tspan font-weight="700" fill="var(--accent)">Step 1 [GEMM]</tspan>  Y_diag = (L_chunk ⊙ (C @ Bᵀ)) @ X</text>
+
+      <rect x="242" y="74" width="440" height="30" rx="5" fill="var(--surface)" stroke="var(--accent)"/>
+      <text x="252" y="93" font-size="10.8" fill="var(--fg)"><tspan font-weight="700" fill="var(--accent)">Step 2 [GEMM]</tspan>  H_local = Bᵀ @ (decay_to_end ⊙ X)</text>
+
+      <rect x="242" y="110" width="440" height="30" rx="5" fill="var(--warn-soft)" stroke="var(--warn)"/>
+      <text x="252" y="129" font-size="10.8" fill="var(--fg)"><tspan font-weight="700" fill="var(--warn)">Step 3 [Scan 1/64]</tspan>  H_prev[c] = a_chunk · H_prev[c-1] + H_local[c-1]</text>
+
+      <rect x="242" y="146" width="440" height="30" rx="5" fill="var(--surface)" stroke="var(--accent)"/>
+      <text x="252" y="165" font-size="10.8" fill="var(--fg)"><tspan font-weight="700" fill="var(--accent)">Step 4 [GEMM]</tspan>  Y_off = (decay_from_start ⊙ C) @ H_prev  ⇒  Y = Y_diag + Y_off</text>
+    </svg>
+  </div>
+</section>
+
+<blockquote><p>参考论文：<em>Transformers are SSMs: Generalized Models and Efficient Algorithms Through Structured State Space Duality</em>（Tri Dao &amp; Albert Gu, 2024.05, <code>arXiv:2405.21060</code>）</p><p>伴随混合架构研究：<em>An Empirical Study of Mamba-based Language Models</em>（<code>arXiv:2406.07887</code>）</p></blockquote>
+<hr>
+<h2 id="s1">一、逐项对比：Mamba-1 的五大问题，Mamba-2 如何解决？</h2>
+<p>Mamba-2 是一次彻底面向<strong>现代 GPU Tensor Core</strong> 与 <strong>大规模分布式训练（TP / CP）</strong> 的架构重构：</p>
+<div class="table-wrap"><table><thead><tr><th>维度</th><th>Mamba-1 的核心痛点</th><th>Mamba-2 的针对性解法</th><th>实际收益</th></tr></thead><tbody><tr><td><strong>1. 状态转移矩阵 <code>A</code> 与硬件算子</strong></td><td><code>A: (D, N)</code> 逐元素独立，三维锁死无法凑 GEMM，被迫跑 CUDA Core 并行扫描</td><td><strong>把 <code>A</code> 收缩为 per-head 标量 <code>aₜ</code></strong>（Scalar-Identity），引入 <strong>Multi-Head SSM</strong>（头数 <code>H</code>、头维 <code>P = 64</code>），改走分块矩阵乘</td><td><strong>直接吃满 Tensor Core，算子提速 2×–8×</strong></td></tr><tr><td><strong>2. 状态维度 <code>N</code> 与记忆容量</strong></td><td>受 256 KB 寄存器容量死锁在 <code>N = 16</code>，多查询关联回忆（MQAR）容量受限</td><td>摆脱寄存器逐 token 扫描，<strong>免费将 <code>N</code> 扩大到 <code>64 / 128 / 256</code></strong></td><td>参数几乎不变，MQAR 与语言建模明显提升</td></tr><tr><td><strong>3. 分布式张量并行（TP）</strong></td><td>顺序投影：<code>x → conv1d → x_proj(Δ, B, C)</code>，TP 切分需额外同步（2 次 AllReduce）</td><td><strong>Parallel Projection 块设计</strong>：<code>in_proj</code> <strong>一次性并行投影 <code>[z, x, B, C, Δ]</code></strong>，与 Attention 的 <code>QKV</code> 完全同构</td><td>Megatron TP 切分每层仅在 <code>out_proj</code> 做 <strong>1 次 AllReduce</strong></td></tr><tr><td><strong>4. 多头分组与上下文并行（CP）</strong></td><td><code>B, C</code> 强行跨全部 <code>D</code> 通道共享，缺少多头弹性；长文跨卡扫描难切</td><td>引入 <strong><code>ngroups</code> 分组（类似 MQA/GQA）</strong>；分块边界只传极小状态 <code>H ∈ ℝ^(H×N×P)</code></td><td>天然支持常数级通信 <strong>Context Parallelism</strong></td></tr><tr><td><strong>5. 大规模训练稳定性</strong></td><td><code>B, C, Δ</code> 无归一化，放大规模/深层易现状态幅值尖峰</td><td>受 NormFormer 启发，在 <code>out_proj</code> 前加入 <strong>Group RMSNorm（<code>RMSNormGated</code>）</strong></td><td>稳住大尺度训练，且按 group 独立归一化<strong>零 TP 通信</strong></td></tr></tbody></table></div>
+<hr>
+<h2 id="s2">二、单步递推公式与 Block 结构对比（Mamba-1 → Mamba-2）</h2>
+<h3>1. 递推公式的精确变化</h3>
+<p>把内部维度 <code>D = H · P</code> 拆成 <code>H</code> 个头（典型 <code>P = 64</code>，<code>N = 128</code>），每个头 <code>h ∈ [1..H]</code> 维护自己的快权重矩阵 <code>Hₜ[h] ∈ ℝ^(N×P)</code>：</p>
+<div class="code-block"><div class="code-lang">text</div><pre><code>Mamba-1（SISO，逐 (d, n) 衰减）：
+  Āₜ[d, n] = exp( Δₜ[d] · A[d, n] )                   shape: (B, L, D, N)
+  hₜ[d, n] = Āₜ[d, n] · hₜ₋₁[d, n] + Δₜ[d] · Bₜ[n] · xₜ[d]
+
+Mamba-2（Multi-Head SSM，每头 1 个标量衰减）：
+  aₜ[h]    = exp( Δₜ[h] · A[h] )                      shape: (B, L, H)   ← 从 D×N 砍成 H!
+  Hₜ[h]    = aₜ[h] · Hₜ₋₁[h] + Bₜ[g(h)] ⊗ (Δₜ[h] · Xₜ[h])    ∈ ℝ^(N×P)
+  Yₜ[h]    = Hₜ[h]ᵀ · Cₜ[g(h)] + D_skip[h] · Xₜ[h]           ∈ ℝᴾ
+  （g(h) 表示 B, C 按 ngroups 分组共享，类似 GQA；ngroups = 1 即 MQA）</code></pre></div>
+<h3>2. Block 数据流变化：从“串行链”变成“类 Attention 并行投影”</h3>
+<div class="code-block"><div class="code-lang">text</div><pre><code>Mamba-1（串行，TP 难切）：
+  u ──▶ in_proj ──▶ [z, x] ──▶ conv1d(x) ──▶ x_proj(x) ──▶ [Δ, B, C] ──▶ S6 ──▶ ⊙SiLU(z) ──▶ out_proj
+
+Mamba-2（并行投影，直接复用 Megatron TP）：
+  u ──▶ 一次大 in_proj ──▶ 同时切出 [ z,  x,  B,  C,  dt ]   ← 像 QKV 投影一样直接按头列切分！
+                                      │   │   │   │
+                                      └───┴───┘   │
+                                   Conv1d + SiLU  └──▶ softplus ──▶ Δ (B, L, H)
+                                          │
+                                          ▼
+                               Chunkwise SSD (Tensor Core) ──▶ y (B, L, H, P)
+                                          │
+                                          ▼
+                         Group RMSNorm( y ⊙ SiLU(z) )   ← 按 group 局部归一化，零跨卡通信
+                                          │
+                                          ▼
+                                      out_proj (行切分 + 仅 1 次 AllReduce)</code></pre></div>
+<hr>
+<h2 id="s3">三、核心数学突破：SSD 对偶与 Chunkwise 四步矩阵分解</h2>
+<h3>1. SSD（Structured State Space Duality）对偶证明</h3>
+<p>一旦衰减系数从 <code>Āₜ[d, n]</code> 收缩成 head 级标量 <code>aₜ ∈ (0, 1)</code>，展开递推后 <code>aᵣ</code> 彻底脱离了 <code>d</code> 和 <code>n</code>：</p>
+<div class="code-block"><div class="code-lang">text</div><pre><code>递推形式（SSM 视角，O(L·N·P) 算力，O(N·P) 常数状态，Decode 最优）：
+  Hₜ = aₜ · Hₜ₋₁ + Bₜ ⊗ Xₜ
+  Yₜ = Hₜᵀ · Cₜ
+
+完全展开（注意力视角，O(L²·N) 算力，全走 GEMM，块内训练最优）：
+  Yₜ = ∑_{s≤t} ( ∏_{r=s+1..t} aᵣ ) · ( Cₜᵀ · Bₛ ) · Xₛ
+     = ∑_{s≤t}       L[t, s]       · ( Cₜᵀ · Bₛ ) · Xₛ
+
+矩阵形式：
+  Y  = ( L ⊙ (C · Bᵀ) ) · X,    其中 L[t, s] = ∏_{r=s+1..t} aᵣ（下三角 1-半可分矩阵）</code></pre></div>
+<p>令 <code>C ↔ Q</code>、<code>B ↔ K</code>、<code>X ↔ V</code>：<strong>标量衰减 SSM 在数学上严格等价于“去掉 Softmax、换上因果衰减掩码 <code>L</code> 的线性注意力”！</strong></p>
+<h3>2. Chunkwise SSD 四步分解（兼得线性复杂度与 Tensor Core 算力）</h3>
+<p>把长度 <code>L</code> 按块大小 <code>Q = 64</code> 切成 <code>L / Q</code> 个块。因为下三角矩阵 <code>M = L ⊙ (C·Bᵀ)</code> 的<strong>所有严格非对角块的秩都不超过 <code>N</code></strong>，总输出可以精确拆成 <code>Y = Y_diag + Y_off</code>：</p>
+<div class="code-block"><div class="code-lang">text</div><pre><code>Step 1 [Tensor Core GEMM]  块内对角输出（设块初状态为 0，各块完全并行）：
+  Y_diag[c] = ( L_chunk[c] ⊙ (C[c] @ B[c]ᵀ) ) @ X[c]
+
+Step 2 [Tensor Core GEMM]  块内压出局部块末状态（把块内 64 token 衰减到块尾）：
+  H_local[c] = B[c]ᵀ @ ( decay_to_end[c] ⊙ X[c] )            ∈ ℝ^(N×P)
+
+Step 3 [超短标量递推]       块间状态接力（序列长度缩小 64×，耗时几乎可忽略）：
+  H_prev[c] = a_chunk[c-1] · H_prev[c-1] + H_local[c-1]
+
+Step 4 [Tensor Core GEMM]  历史状态广播读出到块内全部 token 并合并：
+  Y_off[c] = ( decay_from_start[c] ⊙ C[c] ) @ H_prev[c]
+  Y[c]     = Y_diag[c] + Y_off[c]</code></pre></div>
+<p>四步里 <strong>3 步全是大块 Tensor Core 矩阵乘法</strong>，总复杂度仅 <strong><code>O(L · (Q + N) · P)</code></strong>（线性随 <code>L</code> 增长，同时算术强度直冲 Tensor Core 顶）。</p>
+<hr>
+<h2 id="s4">四、官方 Listing 1 极简 PyTorch 实现与 <code>segsum</code> 精度防线</h2>
+<p>原论文 Listing 1 的 <code>ssd_minimal_discrete</code> 不到 30 行（输入 <code>X</code> 已预先乘好 <code>Δ</code>，<code>A</code> 为对数衰减 <code>Δₜ·A[h] &lt; 0</code>）：</p>
+<div class="code-block"><div class="code-lang">python</div><pre><code>import torch
+import torch.nn.functional as F
+from einops import rearrange
+
+def segsum(x: torch.Tensor) -&gt; torch.Tensor:
+    &quot;&quot;&quot;稳定计算下三角区间对数和 L_log[t, s] = ∑_{r=s+1..t} x[r]（避免 exp 下溢除零）&quot;&quot;&quot;
+    T = x.size(-1)
+    x_cumsum = torch.cumsum(x, dim=-1)
+    x_segsum = x_cumsum[..., :, None] - x_cumsum[..., None, :]
+    mask = torch.tril(torch.ones(T, T, device=x.device, dtype=torch.bool))
+    return x_segsum.masked_fill(~mask, -torch.inf)
+
+def ssd_minimal_discrete(X, A, B, C, block_len=64, initial_states=None):
+    # 按 block_len=64 切块: (b, c*l, ...) -&gt; (b, c, l, ...)
+    X, A, B, C = [rearrange(t, &quot;b (c l) ... -&gt; b c l ...&quot;, l=block_len) for t in (X, A, B, C)]
+    A = rearrange(A, &quot;b c l h -&gt; b h c l&quot;)
+    A_cumsum = torch.cumsum(A, dim=-1)                       # 工程上强制 FP32 累加
+
+    # Step 1: 块内对角输出 Y_diag
+    L = torch.exp(segsum(A))                                 # (b, h, c, l, l)
+    Y_diag = torch.einsum(&quot;bclhn,bcshn,bhcls,bcshp-&gt;bclhp&quot;, C, B, L, X)
+
+    # Step 2: 块内压出局部块末状态 H_local
+    decay_to_end = torch.exp(A_cumsum[..., -1:] - A_cumsum)  # (b, h, c, l)
+    states = torch.einsum(&quot;bclhn,bhcl,bclhp-&gt;bchpn&quot;, B, decay_to_end, X)
+
+    # Step 3: 块间超短标量递推（长度仅 L / 64）
+    if initial_states is None:
+        initial_states = torch.zeros_like(states[:, :1])
+    states = torch.cat([initial_states, states], dim=1)
+    decay_chunk = torch.exp(segsum(F.pad(A_cumsum[..., -1], (1, 0))))
+    new_states = torch.einsum(&quot;bhzc,bchpn-&gt;bzhpn&quot;, decay_chunk, states)
+    states, final_state = new_states[:, :-1], new_states[:, -1]
+
+    # Step 4: 历史状态广播读出 Y_off，合并输出
+    state_decay_out = torch.exp(A_cumsum)
+    Y_off = torch.einsum(&quot;bclhn,bchpn,bhcl-&gt;bclhp&quot;, C, states, state_decay_out)
+
+    Y = rearrange(Y_diag + Y_off, &quot;b c l h p -&gt; b (c l) h p&quot;)
+    return Y, final_state</code></pre></div>
+<h3>关键精度工程细节</h3>
+<ol><li><strong>为什么必须写 <code>segsum</code>，绝不能写成 <code>exp(A_cumsum[t]) / exp(A_cumsum[s])</code>？</strong> 因为 <code>A &lt; 0</code>，累加几十步后 <code>A_cumsum</code> 就会跌破 <code>-100</code>，<code>exp(-100)</code> 在 BF16/FP32 下直接下溢成 <code>0.0</code>，相除立刻爆 <code>0 / 0 = NaN</code>。先在 log 域做减法 <code>A_cumsum[t] - A_cumsum[s] ≤ 0</code> 再取 <code>exp</code>，能保证结果永远安全落在 <code>(0, 1]</code>。</li><li><strong><code>A_cumsum</code> 与跨块 <code>states</code> 强制 FP32</strong>：避免跨块累积误差与慢衰减通道停滞。</li><li><strong>推理写回精度警示</strong>：若服务引擎将逐 token 解码状态 <code>Hₜ</code> 存成 BF16 并用最近舍入（RNE），小于 <code>0.5 ULP</code> 的小写入仍会被吞噬导致推理退化（见 <code>Cannot Forget, Cannot Stop</code>）。</li></ol>
+<hr>
+<h2 id="s5">五、原论文核心实验数据（<code>arXiv:2405.21060</code>）</h2>
+<h3>1. The Pile 300B 预训练与 7 项 Zero-shot 下游评测（Table 1）</h3>
+<p>相同 GPT-NeoX-20B 分词器与 300B tokens 预算下，Mamba-2 以更少参数（2.7B）同时超越 Mamba-1（2.8B）与 Pythia-2.8B：</p>
+<div class="table-wrap"><table><thead><tr><th>模型</th><th>Pile ppl ↓</th><th>LAMBADA ppl ↓</th><th>LAMBADA acc ↑</th><th>HellaSwag ↑</th><th>PIQA ↑</th><th>ARC-E ↑</th><th>ARC-C ↑</th><th>WinoGrande ↑</th><th>OpenBookQA ↑</th><th><strong>7 项平均 ↑</strong></th></tr></thead><tbody><tr><td>Pythia-2.8B</td><td>6.73</td><td>5.04</td><td>64.7</td><td>59.3</td><td>74.0</td><td>64.1</td><td>32.9</td><td>59.7</td><td>35.2</td><td><strong>55.7</strong></td></tr><tr><td>Mamba-2.8B (M1)</td><td>6.22</td><td>4.23</td><td>69.2</td><td>66.1</td><td>75.2</td><td>69.7</td><td>36.3</td><td>63.5</td><td>39.6</td><td><strong>59.9</strong></td></tr><tr><td><strong>Mamba-2-2.7B</strong></td><td><strong>6.09</strong></td><td><strong>4.10</strong></td><td><strong>69.7</strong></td><td><strong>66.6</strong></td><td><strong>76.4</strong></td><td><strong>69.6</strong></td><td><strong>36.4</strong></td><td><strong>64.0</strong></td><td><strong>38.8</strong></td><td><strong>60.2</strong></td></tr></tbody></table></div>
+<h3>2. MQAR（多查询关联回忆）与状态维 <code>N</code> 扩展</h3>
+<ul><li>Mamba-1 因受限于 <code>N = 16</code> 在 MQAR 上表现吃力；Mamba-2 将 <code>N</code> 从 <strong><code>16 → 64 → 128 → 256</code></strong> 扩展后，MQAR 检索准确率单调大幅跃升，且训练速度远快于 Mamba-1。</li></ul>
+<h3>3. 训练加速与混合架构实证</h3>
+<ul><li><strong>算子提速</strong>：借助 Chunkwise SSD 吃满 Tensor Core，在大状态维（<code>N = 64–256</code>）下比 Mamba-1 快 <strong>2×–8×</strong>，并在更短序列长度下反超 FlashAttention-2。</li><li><strong>Mamba-2-Hybrid（<code>arXiv:2406.07887</code>）</strong>：纯 Mamba-2 在极端精准复制与长距离多跳检索上仍弱于全注意力；但只需混入极少量全注意力层（<strong>43% Mamba-2 + 7% Attention + 50% MLP</strong>），即可同时反超纯 Mamba-2 与纯 Transformer。</li></ul>
+<hr>
+<h2 id="s6">六、Mamba-2 仍未解决的 4 个核心问题（指向下一代）</h2>
+<ol><li><strong>衰减仍是正实数标量 <code>aₜ ∈ (0, 1)</code></strong> → 只能单调遗忘，无法做状态追踪（奇偶校验、群状态翻转）→ 引出 <strong>Mamba-3（复数旋转）</strong> 与 <strong>GDN（<code>βₜ &gt; 1</code> 负特征值）</strong>。</li><li><strong>离散化仍停在一阶</strong> → 局部建模不够锐利，仍依赖外挂 <code>Conv1d</code> → 引出 <strong>Mamba-3（指数梯形 2-tap 离散化）</strong>。</li><li><strong>Decode 阶段仍是 SISO（rank-1 外积写入）</strong> → 逐 token 推理从 HBM 读整个 <code>Hₜ ∈ ℝ^(N×P)</code> 算术强度仅 <code>~1 F/B</code>，100% 卡死在带宽墙 → 引出 <strong>Mamba-3（MIMO rank-r 更新）</strong>。</li><li><strong>写入仍是纯加性叠加（<code>+ Bₜ ⊗ Xₜ</code>）</strong> → 没有针对单个 key 的定向擦除能力，固定大小状态写多了会产生写入干扰 → 引出 <strong>GDN → KDA → GDN-2（Delta Rule 精准擦写）</strong>。</li></ol>
+<footer><span>Efficient Pretrain · 精读笔记</span><a href="../index.html">← 返回目录</a></footer>
+  </main>
+</body>
+</html>

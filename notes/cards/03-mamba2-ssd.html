@@ -1,0 +1,58 @@
+<section class="visual-card">
+  <div class="visual-card-title">核心图解速览 · SSD 对偶与 Chunkwise 四步分解（3 步 Tensor Core + 1 步超短扫描）</div>
+  <div class="visual-scroll">
+    <svg viewBox="0 0 700 192" width="700" height="192" style="max-width:100%;height:auto;display:block;" xmlns="http://www.w3.org/2000/svg">
+      <!-- Left: 4x4 block lower-triangular matrix -->
+      <rect x="6" y="8" width="212" height="176" rx="8" fill="var(--code-bg)" stroke="var(--border)"/>
+      <text x="18" y="27" font-size="11.5" font-weight="700" fill="var(--fg)">M = L ⊙ (C·Bᵀ) 分块分解</text>
+      <g font-family="var(--font-mono, monospace)" font-size="9" text-anchor="middle">
+        <rect x="26"  y="38" width="36" height="30" rx="3" fill="var(--accent)" fill-opacity="0.28" stroke="var(--accent)"/>
+        <text x="44"  y="56" fill="var(--fg)" font-weight="700">Diag</text>
+        <rect x="66"  y="38" width="36" height="30" rx="3" fill="var(--surface-2)" stroke="var(--border)" stroke-dasharray="2,2"/>
+        <rect x="106" y="38" width="36" height="30" rx="3" fill="var(--surface-2)" stroke="var(--border)" stroke-dasharray="2,2"/>
+        <rect x="146" y="38" width="36" height="30" rx="3" fill="var(--surface-2)" stroke="var(--border)" stroke-dasharray="2,2"/>
+        <text x="124" y="56" fill="var(--muted)">0 (因果)</text>
+
+        <rect x="26"  y="72" width="36" height="30" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-dasharray="2,1"/>
+        <text x="44"  y="90" fill="var(--accent)" font-weight="700">低秩</text>
+        <rect x="66"  y="72" width="36" height="30" rx="3" fill="var(--accent)" fill-opacity="0.28" stroke="var(--accent)"/>
+        <text x="84"  y="90" fill="var(--fg)" font-weight="700">Diag</text>
+        <rect x="106" y="72" width="36" height="30" rx="3" fill="var(--surface-2)" stroke="var(--border)" stroke-dasharray="2,2"/>
+        <rect x="146" y="72" width="36" height="30" rx="3" fill="var(--surface-2)" stroke="var(--border)" stroke-dasharray="2,2"/>
+
+        <rect x="26"  y="106" width="36" height="30" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-dasharray="2,1"/>
+        <text x="44"  y="124" fill="var(--accent)" font-weight="700">低秩</text>
+        <rect x="66"  y="106" width="36" height="30" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-dasharray="2,1"/>
+        <text x="84"  y="124" fill="var(--accent)" font-weight="700">低秩</text>
+        <rect x="106" y="106" width="36" height="30" rx="3" fill="var(--accent)" fill-opacity="0.28" stroke="var(--accent)"/>
+        <text x="124" y="124" fill="var(--fg)" font-weight="700">Diag</text>
+        <rect x="146" y="106" width="36" height="30" rx="3" fill="var(--surface-2)" stroke="var(--border)" stroke-dasharray="2,2"/>
+
+        <rect x="26"  y="140" width="36" height="30" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-dasharray="2,1"/>
+        <text x="44"  y="158" fill="var(--accent)" font-weight="700">低秩</text>
+        <rect x="66"  y="140" width="36" height="30" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-dasharray="2,1"/>
+        <text x="84"  y="158" fill="var(--accent)" font-weight="700">低秩</text>
+        <rect x="106" y="140" width="36" height="30" rx="3" fill="var(--accent-soft)" stroke="var(--accent)" stroke-dasharray="2,1"/>
+        <text x="124" y="158" fill="var(--accent)" font-weight="700">低秩</text>
+        <rect x="146" y="140" width="36" height="30" rx="3" fill="var(--accent)" fill-opacity="0.28" stroke="var(--accent)"/>
+        <text x="164" y="158" fill="var(--fg)" font-weight="700">Diag</text>
+      </g>
+
+      <!-- Right: 4 steps -->
+      <rect x="230" y="8" width="464" height="176" rx="8" fill="var(--code-bg)" stroke="var(--border)"/>
+      <text x="242" y="27" font-size="11.5" font-weight="700" fill="var(--fg)">Chunkwise SSD 四步流水线（Q = 64，复杂度 O(L·(Q+N)·P)）</text>
+
+      <rect x="242" y="38" width="440" height="30" rx="5" fill="var(--surface)" stroke="var(--accent)"/>
+      <text x="252" y="57" font-size="10.8" fill="var(--fg)"><tspan font-weight="700" fill="var(--accent)">Step 1 [GEMM]</tspan>  Y_diag = (L_chunk ⊙ (C @ Bᵀ)) @ X</text>
+
+      <rect x="242" y="74" width="440" height="30" rx="5" fill="var(--surface)" stroke="var(--accent)"/>
+      <text x="252" y="93" font-size="10.8" fill="var(--fg)"><tspan font-weight="700" fill="var(--accent)">Step 2 [GEMM]</tspan>  H_local = Bᵀ @ (decay_to_end ⊙ X)</text>
+
+      <rect x="242" y="110" width="440" height="30" rx="5" fill="var(--warn-soft)" stroke="var(--warn)"/>
+      <text x="252" y="129" font-size="10.8" fill="var(--fg)"><tspan font-weight="700" fill="var(--warn)">Step 3 [Scan 1/64]</tspan>  H_prev[c] = a_chunk · H_prev[c-1] + H_local[c-1]</text>
+
+      <rect x="242" y="146" width="440" height="30" rx="5" fill="var(--surface)" stroke="var(--accent)"/>
+      <text x="252" y="165" font-size="10.8" fill="var(--fg)"><tspan font-weight="700" fill="var(--accent)">Step 4 [GEMM]</tspan>  Y_off = (decay_from_start ⊙ C) @ H_prev  ⇒  Y = Y_diag + Y_off</text>
+    </svg>
+  </div>
+</section>

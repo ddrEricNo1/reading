@@ -41,10 +41,11 @@
 
     <div class="section-label">
       <h2>架构精读系列</h2>
-      <span class="section-count">2 篇</span>
+      <span class="section-count">3 篇</span>
     </div>
     <div class="card-grid"><a class="entry-card" href="notes/01-mamba1-and-gpu-hardware.html"><div class="entry-meta"><span class="tag">精读笔记</span><span>约 20 分钟</span></div><div class="entry-title">Mamba-1 完整精读笔记：ODE 直觉、算法实现与现代 GPU 硬件底层</div><p class="entry-desc">经典 SSM（如 S4）的 (A, B, C, Δ) 全部与输入无关（LTI），虽能用 FFT 做卷积，但无法按当前 token 内容决定“记住还是跳过”（选择性复制、Induction Head 能力弱）。</p></a>
-<a class="entry-card" href="notes/02-tp-and-cp-parallelism.html"><div class="entry-meta"><span class="tag">精读笔记</span><span>约 10 分钟</span></div><div class="entry-title">分布式并行基础笔记：TP（张量并行）与 CP（上下文并行）</div><p class="entry-desc">假设你在训一个 8B 小模型（权重只占 16 GB，根本不需要 TP），但现在要把上下文拉到 512K tokens。单条样本的中间激活 + Attention KV 轻松突破 100+ GB，单张 80 GB 卡直接 OOM。</p></a></div>
+<a class="entry-card" href="notes/02-tp-and-cp-parallelism.html"><div class="entry-meta"><span class="tag">精读笔记</span><span>约 10 分钟</span></div><div class="entry-title">分布式并行基础笔记：TP（张量并行）与 CP（上下文并行）</div><p class="entry-desc">假设你在训一个 8B 小模型（权重只占 16 GB，根本不需要 TP），但现在要把上下文拉到 512K tokens。单条样本的中间激活 + Attention KV 轻松突破 100+ GB，单张 80 GB 卡直接 OOM。</p></a>
+<a class="entry-card" href="notes/03-mamba2-ssd.html"><div class="entry-meta"><span class="tag">精读笔记</span><span>约 14 分钟</span></div><div class="entry-title">Mamba-2 完整精读笔记：对照 Mamba-1 的五大手术、SSD 对偶与分块矩阵乘</div><p class="entry-desc">令 C ↔ Q、B ↔ K、X ↔ V：标量衰减 SSM 在数学上严格等价于“去掉 Softmax、换上因果衰减掩码 L 的线性注意力”！</p></a></div>
 
     <div class="section-label">
       <h2>每日论文与工程日报</h2>
