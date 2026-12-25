@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Efficient Pretrain">
+  <title>RetNet 完整精读笔记：三形态分块先驱、GroupNorm 防溢出与 Mamba-2 血缘对照</title>
+  <link rel="stylesheet" href="../assets/site.css">
+  <script>
+(function(){
+  var key = 'ep-theme';
+  var saved = localStorage.getItem(key);
+  if (saved) document.documentElement.setAttribute('data-theme', saved);
+  window.toggleTheme = function() {
+    var cur = document.documentElement.getAttribute('data-theme');
+    var dark = cur ? cur === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+    var next = dark ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem(key, next);
+  };
+})();
+</script>
+</head>
+<body>
+  <div class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="../index.html">Efficient Pretrain</a>
+      <div class="topbar-actions">
+        <a class="nav-pill" href="../index.html">← 目录</a>
+        <button class="theme-btn" type="button" onclick="toggleTheme()">明暗切换</button>
+      </div>
+    </div>
+  </div>
+  <main>
+<header class="hero"><div class="eyebrow">Architecture Note · 约 12 分钟阅读</div><h1>RetNet 完整精读笔记：三形态分块先驱、GroupNorm 防溢出与 Mamba-2 血缘对照</h1></header>
+<details class="toc" open><summary>目录导航（6 节）</summary><ul><li><a href="#s1">一、历史坐标：为什么要在 Mamba-2 之后回头看 RetNet？</a></li><li><a href="#s2">二、核心机制：Retention 的三种等价计算形态</a></li><li><a href="#s3">三、Multi-Scale Retention（MSR）Block 与三大工程技巧</a></li><li><a href="#s4">四、纯 PyTorch 极简参考实现（Parallel vs Chunkwise 对拍）</a></li><li><a href="#s5">五、原论文核心实验数据（`arXiv:2307.08621`）</a></li><li><a href="#s6">六、RetNet 的核心短板（为什么很快被 Mamba / GLA / GDN 接棒？）</a></li></ul></details>
+<section class="visual-card">
+  <div class="visual-card-title">核心图解速览 · RetNet 三形态对偶与向 Mamba-2 / GDN 的血缘演进</div>
+  <div class="visual-scroll">
+    <svg viewBox="0 0 700 185" width="700" height="185" style="max-width:100%;height:auto;display:block;" xmlns="http://www.w3.org/2000/svg">
+      <!-- 3 paradigms top -->
+      <rect x="6" y="8" width="220" height="92" rx="7" fill="var(--code-bg)" stroke="var(--accent)"/>
+      <text x="16" y="26" font-size="11.5" font-weight="700" fill="var(--accent)">① Parallel 并行态 (短文训练)</text>
+      <text x="16" y="46" font-family="var(--font-mono, monospace)" font-size="10.5" fill="var(--fg)">O = (Q·Kᵀ ⊙ D) · V</text>
+      <text x="16" y="64" font-family="var(--font-mono, monospace)" font-size="10" fill="var(--muted)">D[n,m] = γ^(n-m) (n≥m)</text>
+      <text x="16" y="86" font-size="10.2" fill="var(--muted)">O(L²d) · 全吃 Tensor Core</text>
+
+      <rect x="238" y="8" width="220" height="92" rx="7" fill="var(--code-bg)" stroke="var(--warn)"/>
+      <text x="248" y="26" font-size="11.5" font-weight="700" fill="var(--warn)">② Recurrent 递推态 (推理)</text>
+      <text x="248" y="46" font-family="var(--font-mono, monospace)" font-size="10.5" fill="var(--fg)">Sₙ = γ·Sₙ₋₁ + KₙᵀVₙ</text>
+      <text x="248" y="64" font-family="var(--font-mono, monospace)" font-size="10.5" fill="var(--fg)">oₙ = Qₙ · Sₙ</text>
+      <text x="248" y="86" font-size="10.2" fill="var(--muted)">O(1) 解码 · 8.4× 速度 / -70% 显存</text>
+
+      <rect x="470" y="8" width="224" height="92" rx="7" fill="var(--code-bg)" stroke="var(--accent)" stroke-width="1.5"/>
+      <text x="480" y="26" font-size="11.5" font-weight="700" fill="var(--accent)">③ Chunkwise 分块态 (长文训练)</text>
+      <text x="480" y="46" font-family="var(--font-mono, monospace)" font-size="10" fill="var(--fg)">O[i] = Inner_GEMM + Cross_State</text>
+      <text x="480" y="64" font-family="var(--font-mono, monospace)" font-size="10" fill="var(--fg)">R[i] = Kᵀ(V⊙ζ) + γᴮ·R[i-1]</text>
+      <text x="480" y="86" font-size="10.2" fill="var(--muted)">O(L(B+d)) · Mamba-2/GDN 分块先驱</text>
+
+      <!-- Lineage bottom -->
+      <rect x="6" y="112" width="688" height="66" rx="7" fill="var(--surface-2)" stroke="var(--border)"/>
+      <text x="18" y="132" font-size="11.2" font-weight="700" fill="var(--fg)">血缘对比（从静态衰减 → 动态门控 → 精准擦写）</text>
+      <text x="18" y="152" font-family="var(--font-mono, monospace)" font-size="10.5" fill="var(--fg)">RetNet: Sₜ = γ_h·Sₜ₋₁ + KₜᵀVₜ  ──▶  Mamba-2: aₜ(xₜ)·Sₜ₋₁ + Bₜ⊗Xₜ  ──▶  GDN: αₜ(I-βkₜkₜᵀ)Sₜ₋₁ + βkₜvₜᵀ</text>
+      <text x="18" y="169" font-size="10" fill="var(--muted)">核心差异：RetNet 衰减 γ_h 静态固定（不看内容）+ GroupNorm 尺度不变防溢出；Mamba-2/GDN 升级为输入依赖动态遗忘与擦写</text>
+    </svg>
+  </div>
+</section>
+
+<blockquote><p>参考论文：<em>Retentive Network: A Successor to Transformer for Large Language Models</em>（Sun et al., Microsoft Research &amp; Tsinghua, 2023.07, <code>arXiv:2307.08621</code>）</p></blockquote>
+<hr>
+<h2 id="s1">一、历史坐标：为什么要在 Mamba-2 之后回头看 RetNet？</h2>
+<p>RetNet 发表在 <strong>2023 年 7 月</strong>（比 Mamba-1 早 5 个月，比 Mamba-2 早 10 个月），目标直指序列建模的“不可能三角”：<strong>① 并行训练（吃满 Tensor Core）+ ② <code>O(1)</code> 常数显存推理 + ③ 强语言建模性能</strong>。</p>
+<p>把它放到我们刚学完的 Mamba-2 和即将展开的 GDN/KDA 旁边，会立刻看穿整条现代线性注意力主线的血缘：</p>
+<div class="code-block"><div class="code-lang">text</div><pre><code>RetNet  (2023.07):  Sₜ =  γ_h                 · Sₜ₋₁ + Kₜᵀ · Vₜ      [静态固定标量 γ_h + xPos 复数旋转]
+Mamba-1 (2023.12):  hₜ =  exp(Δₜ(xₜ)·A[d,n])  ⊙ hₜ₋₁ + Δₜ·Bₜ·xₜ      [输入依赖逐元素衰减，但吃不满 Tensor Core]
+Mamba-2 (2024.05):  Hₜ =  aₜ(xₜ)              · Hₜ₋₁ + Bₜ ⊗ Xₜ       [输入依赖标量 aₜ(xₜ) + Chunkwise GEMM]
+GDN     (2024.12):  Sₜ =  αₜ·(I - βₜ·kₜkₜᵀ)   · Sₜ₋₁ + βₜ·kₜvₜᵀ      [输入依赖标量衰减 + Delta Rule 定向擦写]</code></pre></div>
+<p><strong>一句话定位</strong>：<strong>RetNet 就是“静态固定标量衰减 <code>γ_h</code> + xPos 旋转位置编码”版的 Mamba-2</strong>，也是整个领域最早把 <strong>Chunkwise 分块并行 + GroupNorm 稳训练 + Swish 门控</strong> 完整跑通到 6.7B 大模型预训练的奠基工作。</p>
+<hr>
+<h2 id="s2">二、核心机制：Retention 的三种等价计算形态</h2>
+<p>设输入 <code>X ∈ ℝ^(L×d)</code>，单个 head 先做线性投影并给 <code>Q, K</code> 施加类似 RoPE / xPos 的复数旋转位置编码 <code>Θₙ = e^(i·n·θ)</code>（因为 <code>Θₙ · Θ̄ₘ = e^(i·(n-m)·θ)</code> 只依赖相对位置 <code>n - m</code>，因此并行、递推、分块三种形态在数学上<strong>严格等价</strong>）：</p>
+<div class="code-block"><div class="code-lang">text</div><pre><code>投影与旋转位置编码：
+  Q = (X · W_Q) ⊙ Θ,    K = (X · W_K) ⊙ Θ̄,    V = X · W_V
+
+1) Parallel 并行态（短序列训练，O(L²·d)，全吃 Tensor Core）：
+   D[n, m]      = γ^(n - m)   (若 n ≥ m),   否则 0
+   Retention(X) = ( Q · Kᵀ ⊙ D ) · V
+
+2) Recurrent 递推态（推理 Decode，每步 O(1)，无 KV Cache）：
+   Sₙ = γ · Sₙ₋₁ + Kₙᵀ · Vₙ             ∈ ℝ^(d_k × d_v)
+   oₙ = Qₙ · Sₙ                         ∈ ℝ^(d_v)
+
+3) Chunkwise 分块递推态（长序列训练，块长 B，复杂度 O(L·(B + d))，吃满 Tensor Core）：
+   第 i 块内部输出：Inner[i] = ( Q[i] · K[i]ᵀ ⊙ D_chunk ) · V[i]
+   块间状态递推：    R[i]     = K[i]ᵀ · ( V[i] ⊙ ζ ) + γᴮ · R[i-1],    ζ[j] = γ^(B - 1 - j)
+   历史状态读出：    Cross[i] = ( Q[i] · R[i-1] ) ⊙ ξ,                 ξ[j] = γ^(j + 1)
+   合并总输出：      O[i]     = Inner[i] + Cross[i]</code></pre></div>
+<blockquote><p><strong>对照 Mamba-2 的 Chunkwise SSD</strong>：两者在分块流水线上几乎 1:1 同构——区别仅在于 RetNet 的 <code>D_chunk, ζ, ξ</code> 全是<strong>静态常数张量</strong>（直接预计算，无需每步算 <code>segsum(A)</code>），代价是失去了按内容动态遗忘的能力。</p></blockquote>
+<hr>
+<h2 id="s3">三、Multi-Scale Retention（MSR）Block 与三大工程技巧</h2>
+<h3>1. 多尺度固定衰减 <code>γ_h</code></h3>
+<p>如果所有头共用同一个 <code>γ</code>，模型要么只能看局部、要么全糊成全局平均。RetNet 给每个头 <code>h</code> 分配几何分布的不同固定衰减率（跨层共享同一组多尺度谱）：</p>
+<div class="code-block"><div class="code-lang">text</div><pre><code>γ = 1 - 2^(-5 - arange(0, h))     ∈ [1 - 2⁻⁵,  1 - 2⁻⁽⁴⁺ʰ⁾]</code></pre></div>
+<p>以 <code>h = 8</code> 头为例：最快的头 <code>γ₀ = 1 - 1/32 = 0.96875</code>（半衰期约 22 token，专注局部语法），最慢的头 <code>γ₇ = 1 - 1/4096 ≈ 0.99976</code>（半衰期约 2,840 token，保存长程主题）。</p>
+<h3>2. 为什么必须用 <code>GroupNorm</code>？（含尺度不变防溢出绝招！）</h3>
+<p>去掉 Softmax 后，慢衰减头（<code>γ ≈ 0.9998</code>）累加数千步后的数值幅值/方差会比快衰减头大几十倍：</p>
+<ul><li><strong>用普通 LayerNorm 会崩</strong>：所有头拼在一起做全局归一化，大方差的慢头会把快头信号彻底淹没；</li><li><strong>改用 <code>GroupNorm(num_groups = h)</code></strong>：每个头独立归一化，天然平衡不同时间尺度的方差差异（同时按头独立归一化，完美兼容 <strong>TP 张量并行</strong>，零跨卡通信！）；</li><li><strong>无损数值稳定技巧</strong>：利用 <code>GroupNorm(α · head_h) ≡ GroupNorm(head_h)</code> 对任意正缩放 <code>α</code> 严格不变的性质，训练时直接对 <code>D</code> 和跨块状态 <code>R[i]</code> 做行和/范数缩放（<code>D̃[n, m] = D[n, m] / √(∑_k D[n, k])</code>），在不改变任何数学输出和梯度的前提下，把 BF16/FP16 中间激活死死压在 <code>O(1)</code> 范围，根治溢出！</li></ul>
+<h3>3. 完整 RetNet 层结构（MSR + Swish Gate + 标准 FFN）</h3>
+<p>RetNet 保留了标准 Transformer 的双子层骨架（用 MSR 替换 MHA，后接标准 SwiGLU FFN），并建议采用较大的头维 <code>d_head = 256</code>（且 <code>d_v = 2 · d_k</code>）：</p>
+<div class="code-block"><div class="code-lang">text</div><pre><code>输入 X: (B, L, d_model)
+  ├── 分支 1（多尺度 Retention）：各头独立算 Retention_h(X) ──▶ Concat ──▶ GroupNorm(h 组) ──▶ Y
+  ├── 分支 2（非线性的 Swish 门）：Swish( X · W_G )
+  ▼
+MSR(X) = ( Swish(X · W_G) ⊙ Y ) · W_O
+  ▼
+残差连接 + LayerNorm + 标准 FFN (SwiGLU) ──▶ 输出</code></pre></div>
+<hr>
+<h2 id="s4">四、纯 PyTorch 极简参考实现（Parallel vs Chunkwise 对拍）</h2>
+<div class="code-block"><div class="code-lang">python</div><pre><code>import torch
+
+def build_decay_mask(seq_len: int, gamma: float, device, dtype):
+    idx = torch.arange(seq_len, device=device)
+    diff = idx[:, None] - idx[None, :]
+    mask = torch.where(diff &gt;= 0, gamma ** diff.clamp(min=0).float(), 0.0)
+    # 利用 GroupNorm 尺度不变性做行和缩放，防止长块幅值过大
+    mask = mask / mask.sum(dim=-1, keepdim=True).sqrt().clamp(min=1e-6)
+    return mask.to(dtype)
+
+def retention_chunkwise(Q, K, V, gamma: float, chunk_size: int = 64):
+    &quot;&quot;&quot;Q, K: (B, L, d_k) 已施加 xPos 旋转; V: (B, L, d_v)&quot;&quot;&quot;
+    B_sz, L, d_k = Q.shape
+    d_v = V.shape[-1]
+    assert L % chunk_size == 0
+    num_chunks = L // chunk_size
+    Qc = Q.view(B_sz, num_chunks, chunk_size, d_k)
+    Kc = K.view(B_sz, num_chunks, chunk_size, d_k)
+    Vc = V.view(B_sz, num_chunks, chunk_size, d_v)
+
+    idx = torch.arange(chunk_size, device=Q.device, dtype=torch.float32)
+    diff = idx[:, None] - idx[None, :]
+    D_chunk = torch.where(diff &gt;= 0, gamma ** diff.clamp(min=0), 0.0).to(Q.dtype)
+    zeta = (gamma ** (chunk_size - 1 - idx)).to(Q.dtype)     # 衰减到块尾
+    xi = (gamma ** (idx + 1)).to(Q.dtype)                    # 从块初衰减到块内位置
+    gamma_chunk = gamma ** chunk_size
+
+    # 跨块状态强制用 FP32 累积防精度漂移
+    state = Q.new_zeros((B_sz, d_k, d_v), dtype=torch.float32)
+    outs = []
+    for c in range(num_chunks):
+        q, k, v = Qc[:, c], Kc[:, c], Vc[:, c]
+        inner = (torch.einsum(&quot;bqd,bkd-&gt;bqk&quot;, q, k) * D_chunk) @ v        # Tensor Core
+        cross = torch.einsum(&quot;bqd,bdv-&gt;bqv&quot;, q, state.to(Q.dtype)) * xi[None, :, None]
+        outs.append(inner + cross)
+        # 更新块末状态 R[c]
+        v_decayed = v * zeta[None, :, None]
+        state = gamma_chunk * state + torch.einsum(&quot;bkd,bkv-&gt;bdv&quot;, k, v_decayed).float()
+
+    return torch.cat(outs, dim=1)</code></pre></div>
+<hr>
+<h2 id="s5">五、原论文核心实验数据（<code>arXiv:2307.08621</code>）</h2>
+<h3>1. 6.7B 模型下游 7 项任务评测（Table 3，100B tokens 预训练）</h3>
+<div class="table-wrap"><table><thead><tr><th>评测设定</th><th>模型（6.7B）</th><th>HS</th><th>BoolQ</th><th>COPA</th><th>PIQA</th><th>Winograd</th><th>Winogrande</th><th>StoryCloze</th><th><strong>7 项平均 ↑</strong></th></tr></thead><tbody><tr><td><strong>Zero-Shot</strong></td><td>Transformer</td><td>55.9</td><td>62.0</td><td>69.0</td><td>74.6</td><td>69.5</td><td>56.5</td><td>75.0</td><td><strong>66.07</strong></td></tr><tr><td></td><td><strong>RetNet</strong></td><td><strong>60.7</strong></td><td><strong>62.2</strong></td><td><strong>77.0</strong></td><td><strong>75.4</strong></td><td><strong>77.2</strong></td><td><strong>58.1</strong></td><td><strong>76.0</strong></td><td><strong>69.51</strong></td></tr><tr><td><strong>4-Shot</strong></td><td>Transformer</td><td>55.8</td><td>58.7</td><td>71.0</td><td>75.0</td><td>71.9</td><td>57.3</td><td>75.4</td><td><strong>66.44</strong></td></tr><tr><td></td><td><strong>RetNet</strong></td><td><strong>60.5</strong></td><td><strong>60.1</strong></td><td><strong>78.0</strong></td><td><strong>76.0</strong></td><td><strong>77.9</strong></td><td><strong>59.9</strong></td><td><strong>75.9</strong></td><td><strong>69.76</strong></td></tr></tbody></table></div>
+<p><em>(注：Scaling 曲线在 1.3B / 2.7B / 6.7B 上均显示，参数量超过 ~2B 后 RetNet 验证集困惑度开始反超同配置 Transformer。)</em></p>
+<h3>2. 架构消融实验（Table 6，In-domain 困惑度 ppl ↓）</h3>
+<div class="table-wrap"><table><thead><tr><th>消融配置</th><th>In-domain PPL ↓</th><th>变化</th><th>工程启示</th></tr></thead><tbody><tr><td><strong>RetNet 完整基线</strong></td><td><strong>26.05</strong></td><td>—</td><td>—</td></tr><tr><td>去掉 <code>GroupNorm</code></td><td>27.54</td><td><code>+1.49</code></td><td>多尺度头方差差异极大，必须按头独立归一化</td></tr><tr><td>缩小头维 <code>d_head</code>（<code>&lt; 256</code>）</td><td>27.68</td><td><code>+1.63</code></td><td>线性状态容量 <code>d_k × d_v</code> 直接随头维平方增长，大头维收益显著</td></tr><tr><td>去掉 <code>Swish Gate</code></td><td>27.84</td><td><code>+1.79</code></td><td>去掉 Softmax 后整体偏线性，必须靠外接门控补足非线性表达</td></tr><tr><td>去掉 <code>γ</code> 衰减或去掉多尺度 <code>γ</code></td><td>显著恶化</td><td>—</td><td>无衰减或单一衰减率无法兼顾局部与长程</td></tr></tbody></table></div>
+<h3>3. 训练与推理效率基准（7B 模型，8K 序列）</h3>
+<ul><li><strong>推理阶段</strong>：相比带 KV Cache 的 Transformer，解码吞吐提升 <strong>8.4×</strong>，显存占用降低 <strong>70%</strong>，延迟大幅下降且不随上下文长度恶化。</li><li><strong>训练阶段</strong>：相比标准 Transformer 节省显存 <strong>25%–50%</strong>、最高提速约 <strong>7×</strong>（在长序列下逼近并反超 FlashAttention）。</li></ul>
+<hr>
+<h2 id="s6">六、RetNet 的核心短板（为什么很快被 Mamba / GLA / GDN 接棒？）</h2>
+<ol><li><strong>最大硬伤：静态固定衰减 <code>γ_h</code>（Data-Independent）</strong> 衰减完全只看相对位置距离 <code>n - m</code>，不看 token 内容。遇到噪声填充词无法像 Mamba 那样把 <code>Δ → 0</code> 跳过，遇到话题切换也没法主动清零旧记忆——因此在 Selective Copying、长距离检索与复杂推理上明显弱于动态门控模型（GLA / Mamba-2 / GDN）。</li><li><strong>纯加性写入，无定向擦除</strong> 状态更新仍是 <code>Sₜ = γ·Sₜ₋₁ + KₜᵀVₜ</code>，与 Mamba-2 一样存在旧键值对互相干扰的“白板写糊”问题（直到 DeltaNet / GDN 引入 Delta Rule 才解决）。</li><li><strong>最大记忆半衰期被头数硬编码锁死</strong> <code>γ_max = 1 - 2^(-4 - h)</code> 在设计时就写死了最长有效窗口；当上下文扩展到 128K–1M 时，静态指数衰减早已把远端信息抹平，超长外推能力受限。</li></ol>
+<footer><span>Efficient Pretrain · 精读笔记</span><a href="../index.html">← 返回目录</a></footer>
+  </main>
+</body>
+</html>
