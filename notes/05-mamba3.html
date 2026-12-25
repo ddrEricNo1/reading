@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Efficient Pretrain">
+  <title>Mamba-3 完整精读笔记：对照 Mamba-2 的三大短板与 Inference-First 重构</title>
+  <link rel="stylesheet" href="../assets/site.css">
+  <script>
+(function(){
+  var key = 'ep-theme';
+  var saved = localStorage.getItem(key);
+  if (saved) document.documentElement.setAttribute('data-theme', saved);
+  window.toggleTheme = function() {
+    var cur = document.documentElement.getAttribute('data-theme');
+    var dark = cur ? cur === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+    var next = dark ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem(key, next);
+  };
+})();
+</script>
+</head>
+<body>
+  <div class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="../index.html">Efficient Pretrain</a>
+      <div class="topbar-actions">
+        <a class="nav-pill" href="../index.html">← 目录</a>
+        <button class="theme-btn" type="button" onclick="toggleTheme()">明暗切换</button>
+      </div>
+    </div>
+  </div>
+  <main>
+<header class="hero"><div class="eyebrow">Architecture Note · 约 11 分钟阅读</div><h1>Mamba-3 完整精读笔记：对照 Mamba-2 的三大短板与 Inference-First 重构</h1></header>
+<details class="toc" open><summary>目录导航（5 节）</summary><ul><li><a href="#s1">一、核心视角切换：从 Mamba-2（Training-First）到 Mamba-3（Inference-First）</a></li><li><a href="#s2">二、三大改进的精确公式与工程机制</a></li><li><a href="#s3">三、极简 PyTorch 参考实现（复数旋转等价 + 梯形 + MIMO）</a></li><li><a href="#s4">四、原论文核心实验数据（`arXiv:2603.15569`）</a></li><li><a href="#s5">五、Mamba-3 的边界与向 DeltaNet / GDN 主线的衔接</a></li></ul></details>
+<section class="visual-card">
+  <div class="visual-card-title">核心图解速览 · Mamba-3 三大手术（梯形离散 × 数据依赖 RoPE × MIMO）</div>
+  <div class="visual-scroll">
+    <svg viewBox="0 0 700 185" width="700" height="185" style="max-width:100%;height:auto;display:block;" xmlns="http://www.w3.org/2000/svg">
+      <!-- Box 1: Trapezoidal -->
+      <rect x="6" y="8" width="222" height="168" rx="8" fill="var(--code-bg)" stroke="var(--accent)"/>
+      <text x="16" y="28" font-size="11.5" font-weight="700" fill="var(--accent)">1. 指数梯形离散化</text>
+      <text x="16" y="50" font-family="var(--font-mono, monospace)" font-size="10" fill="var(--fg)">hₜ = αₜ·hₜ₋₁</text>
+      <text x="16" y="66" font-family="var(--font-mono, monospace)" font-size="10" fill="var(--fg)">   + βₜ·(Bₜ₋₁xₜ₋₁)</text>
+      <text x="16" y="82" font-family="var(--font-mono, monospace)" font-size="10" fill="var(--fg)">   + γₜ·(Bₜxₜ)</text>
+      <text x="16" y="106" font-size="10" fill="var(--muted)">βₜ=(1-λₜ)Δₜαₜ, γₜ=λₜΔₜ</text>
+      <text x="16" y="128" font-size="10.2" fill="var(--fg)">• 内置数据依赖 2-tap 卷积</text>
+      <text x="16" y="146" font-size="10.2" fill="var(--fg)">• 干掉外挂 short conv1d</text>
+      <text x="16" y="164" font-size="10.2" fill="var(--accent)" font-weight="650">• 状态减半打平 Mamba-2</text>
+
+      <!-- Box 2: Complex -> RoPE -->
+      <rect x="238" y="8" width="222" height="168" rx="8" fill="var(--code-bg)" stroke="var(--accent)"/>
+      <text x="248" y="28" font-size="11.5" font-weight="700" fill="var(--accent)">2. 复数旋转 ⇔ 动态 RoPE</text>
+      <text x="248" y="50" font-family="var(--font-mono, monospace)" font-size="10" fill="var(--fg)">Φₜ = ∑ θᵣ(xᵣ)</text>
+      <text x="248" y="66" font-family="var(--font-mono, monospace)" font-size="10" fill="var(--fg)">B̃ₜ = R(-Φₜ) · Bₜ</text>
+      <text x="248" y="82" font-family="var(--font-mono, monospace)" font-size="10" fill="var(--fg)">C̃ₜ = R(+Φₜ) · Cₜ</text>
+      <text x="248" y="106" font-size="10" fill="var(--muted)">递推核仍为纯实数 αₜ·H̃ₜ₋₁</text>
+      <text x="248" y="128" font-size="10.2" fill="var(--fg)">• 零复数算子开销</text>
+      <text x="248" y="146" font-size="10.2" fill="var(--fg)">• 支持符号翻转 / 相位旋转</text>
+      <text x="248" y="164" font-size="10.2" fill="var(--accent)" font-weight="650">• Parity 准确率: 0% → 100%</text>
+
+      <!-- Box 3: MIMO -->
+      <rect x="470" y="8" width="224" height="168" rx="8" fill="var(--code-bg)" stroke="var(--warn)"/>
+      <text x="480" y="28" font-size="11.5" font-weight="700" fill="var(--warn)">3. MIMO 秩-R 更新 (R=4)</text>
+      <text x="480" y="50" font-family="var(--font-mono, monospace)" font-size="10" fill="var(--fg)">Hₜ = αₜ·Hₜ₋₁</text>
+      <text x="480" y="66" font-family="var(--font-mono, monospace)" font-size="10" fill="var(--fg)">   + Bₜ(N×R) @ Xₜ(R×P)</text>
+      <text x="480" y="86" font-size="10" fill="var(--muted)">状态尺寸 N×P 完全不变！</text>
+      <text x="480" y="108" font-size="10.2" fill="var(--fg)">• Decode 算术强度翻 R 倍</text>
+      <text x="480" y="128" font-size="10.2" fill="var(--fg)">• 仍在带宽墙下，不涨延迟</text>
+      <text x="480" y="146" font-size="10.2" fill="var(--fg)">• 比 SISO 再涨 +1.2 pt</text>
+      <text x="480" y="164" font-size="10.2" fill="var(--warn)" font-weight="650">• 1.5B 领先 GDN +1.8 pt</text>
+    </svg>
+  </div>
+</section>
+
+<blockquote><p>参考论文：<em>Mamba-3: Improved Sequence Modeling using State Space Principles</em>（Lahoti, Li, Chen, Wang, Bick, Kolter, Dao, Gu, 2026.03, <code>arXiv:2603.15569</code>）</p></blockquote>
+<hr>
+<h2 id="s1">一、核心视角切换：从 Mamba-2（Training-First）到 Mamba-3（Inference-First）</h2>
+<p>Mamba-2 已经通过 SSD 彻底解决了“训练期吃满 Tensor Core”的问题，但在真实推理与复杂算法任务中暴露了三大短板。Mamba-3 回到<strong>连续状态空间第一性原理</strong>，做了三次极其精准的外科手术：</p>
+<div class="table-wrap"><table><thead><tr><th>维度</th><th>Mamba-2 的核心问题</th><th>Mamba-3 的针对性改进</th><th>实测收益</th></tr></thead><tbody><tr><td><strong>1. 离散化精度与局部建模</strong></td><td>沿用 1 阶 Euler 近似，动态刻画较粗糙，必须额外外挂 <code>short conv1d</code> 补局部建模</td><td><strong>广义指数梯形离散化（Exponential-Trapezoidal）</strong>：引入数据依赖插值门 <code>λₜ ∈ [0, 1]</code> 融合 <code>t-1</code> 与 <code>t</code> 两拍输入</td><td>内生自带<strong>数据依赖 2-tap 局部卷积</strong>，<strong>省掉独立 <code>Conv1d</code></strong>；状态减半也能打平 Mamba-2 困惑度</td></tr><tr><td><strong>2. 状态追踪能力缺失</strong></td><td>衰减 <code>aₜ ∈ (0, 1)</code> 为正实数标量，特征值只能单调缩水，<strong>Parity / 模运算 / 群状态翻转几乎归零</strong></td><td><strong>复数状态空间 + 数据依赖 RoPE 等价变换</strong>：把动态旋转角吸收进 <code>Bₜ, Cₜ</code>，底层仍跑纯实数 Tensor Core Kernel</td><td><strong>Parity 奇偶校验达 100%</strong>，零复数算子额外开销，算法推理大幅跃升</td></tr><tr><td><strong>3. Decode 算术强度过低</strong></td><td>Batch=1 解码读一遍 <code>Hₜ ∈ ℝ^(N×P)</code> 只做 1 次 <strong>rank-1 外积</strong>（SISO，AI <code>≈ 1 F/B</code>），HBM 带宽卡死、算力 99% 空转</td><td><strong>MIMO（Multi-Input, Multi-Output，秩 <code>R=4</code>）</strong>：保持状态尺寸 <code>N×P</code> 完全不变，把单步更新从 rank-1 升为 <strong>rank-R 矩阵乘</strong></td><td>在<strong>几乎不增加解码延迟</strong>的前提下白嫖闲置算力，1.5B 下游准确率再涨 <strong>+1.2 pt</strong></td></tr></tbody></table></div>
+<hr>
+<h2 id="s2">二、三大改进的精确公式与工程机制</h2>
+<h3>1. 广义指数梯形离散化（Exponential-Trapezoidal）</h3>
+<p>Mamba-2 的 Euler 离散化只取时间区间 <code>[t-1, t]</code> 的右端点；Mamba-3 用 2 阶广义梯形法则，通过可学习门控 <code>λₜ = σ(uₜ) ∈ [0, 1]</code> 动态插值区间两端：</p>
+<div class="code-block"><div class="code-lang">text</div><pre><code>状态更新方程：
+  hₜ = αₜ · hₜ₋₁  +  βₜ · (Bₜ₋₁ xₜ₋₁)  +  γₜ · (Bₜ xₜ)
+
+系数定义：
+  αₜ = exp( Δₜ · Aₜ )
+  βₜ = (1 - λₜ) · Δₜ · exp( Δₜ · Aₜ )       ← 上一拍输入（衰减传播到 t）
+  γₜ = λₜ · Δₜ                               ← 当前拍输入
+
+两个特例：
+  • λₜ = 1   ⇒  βₜ = 0，严格退回 Mamba-2 的 1 阶 Euler 更新
+  • λₜ = 1/2 ⇒  经典 2 阶梯形积分法则</code></pre></div>
+<p>令状态输入 <code>vₜ = Bₜ xₜ</code>，可以看到梯形离散化等价于先对 <code>vₜ</code> 做了一次<strong>数据依赖的 2-tap 局部卷积</strong> <code>βₜ·vₜ₋₁ + γₜ·vₜ</code>，再送进标准线性递推——从而<strong>无需外挂独立 <code>short conv1d</code></strong>，且能无缝对接 Chunkwise SSD 并行训练。</p>
+<h3>2. 复数状态更新与“数据依赖 RoPE”等价技巧</h3>
+<p>为了解决正实数衰减无法翻转/旋转状态的问题，Mamba-3 引入复数状态转移 <code>αₜ · exp(i·θₜ)</code>（幅度衰减 + 输入依赖旋转角 <code>θₜ(xₜ)</code>），但并不直接跑昂贵的复数矩阵乘：</p>
+<div class="code-block"><div class="code-lang">text</div><pre><code>原始复数递推：
+  Hₜ = αₜ · exp(i · θₜ) · Hₜ₋₁  +  Bₜ ⊗ Xₜ
+
+令累积旋转相位 Φₜ = ∑_{r=1..t} θᵣ，做变量替换 H̃ₜ := exp(-i · Φₜ) · Hₜ：
+  H̃ₜ = αₜ · H̃ₜ₋₁  +  [ exp(-i · Φₜ) · Bₜ ] ⊗ Xₜ      ← 旋转相位恰好抵消，回到实数标量衰减！
+  Yₜ = Re( [ exp(+i · Φₜ) · Cₜ ]ᵀ · H̃ₜ )</code></pre></div>
+<p><strong>工程精妙之处</strong>：把状态维 <code>N</code> 两两配对成 <code>N/2</code> 个二维平面，只需在进入标准实数 SSD 之前，对 <code>Bₜ</code> 施加 <code>-Φₜ</code> 的 2D 旋转、对 <code>Cₜ</code> 施加 <code>+Φₜ</code> 的 2D 旋转——本质上就是给 <code>B, C</code> 加上了<strong>数据依赖版 RoPE（Data-Dependent RoPE）</strong>！</p>
+<ul><li><strong>硬件零妥协</strong>：核心递推仍然是纯实数标量衰减，100% 吃满实数 Tensor Core（BF16/FP8）；</li><li><strong>状态追踪突破</strong>：任意两步 <code>(s, t)</code> 之间的相对旋转角为 <code>Φₜ - Φₛ = ∑_{r=s+1..t} θᵣ(xᵣ)</code>，模型只需学会“遇到 <code>1</code> 转 <code>π</code>（翻转符号 <code>-1</code>）、遇到 <code>0</code> 转 <code>0</code>”，即可精确追踪奇偶性与模运算状态。</li></ul>
+<h3>3. MIMO（Multi-Input, Multi-Output，秩 <code>R</code>）</h3>
+<p>对照我们在 Mamba-1 笔记里建立的 <strong>Roofline 硬件第一性原理</strong>：Decode 阶段读状态 <code>Hₜ ∈ ℝ^(N×P)</code> 严重受限于 HBM 带宽，算力高度闲置。Mamba-3 利用这一点，在<strong>状态显存大小完全不变</strong>的前提下，把单步输入/输出扩展出 <code>R</code> 个并发通道（典型 <code>R = 4</code>）：</p>
+<div class="code-block"><div class="code-lang">text</div><pre><code>Mamba-2 (SISO, R = 1)：
+  Hₜ = αₜ · Hₜ₋₁  +  bₜ(N×1) @ xₜ(1×P)               [rank-1 外积，AI ≈ 1 F/B]
+  yₜ = cₜ(N×1)ᵀ @ Hₜ(N×P)
+
+Mamba-3 (MIMO, R = 4)：
+  Hₜ = αₜ · Hₜ₋₁  +  Bₜ(N×R) @ Xₜ(R×P)               [rank-R 矩阵乘，AI 翻 R 倍，状态尺寸仍为 N×P！]
+  yₜ = reduce_R( Cₜ(N×R)ᵀ @ Hₜ(N×P) )                [读出 R 路并汇聚回 ℝᴾ]</code></pre></div>
+<p>因为即便 <code>R = 4</code>，Decode 的算术强度仍远低于 H100 <code>295 F/B</code> 的带宽拐点，所以<strong>解码墙钟延迟几乎不增加</strong>，相当于“免费把空转的算力换成了更强的非线性与记忆写入表达力”。</p>
+<hr>
+<h2 id="s3">三、极简 PyTorch 参考实现（复数旋转等价 + 梯形 + MIMO）</h2>
+<div class="code-block"><div class="code-lang">python</div><pre><code>import torch
+
+def apply_rotary(x: torch.Tensor, phi: torch.Tensor) -&gt; torch.Tensor:
+    &quot;&quot;&quot;将数据依赖累积相位 phi (B, L, H, N//2) 作为 2D 旋转作用到 x (B, L, H, N, R)&quot;&quot;&quot;
+    x1, x2 = x[..., 0::2, :], x[..., 1::2, :]
+    c, s = torch.cos(phi).unsqueeze(-1), torch.sin(phi).unsqueeze(-1)
+    out1 = x1 * c - x2 * s
+    out2 = x1 * s + x2 * c
+    return torch.stack([out1, out2], dim=-2).flatten(-3, -2)
+
+def mamba3_recurrent_ref(X, B_t, C_t, dt, A, lam, theta):
+    &quot;&quot;&quot;
+    X:     (B, L, H, P, R)   MIMO 输入 (SISO 时 R=1)
+    B_t:   (B, L, H, N, R)   输入矩阵
+    C_t:   (B, L, H, N, R)   输出矩阵
+    dt:    (B, L, H)         正步长 Δₜ
+    A:     (H,)              负对数衰减底数
+    lam:   (B, L, H)         梯形插值门 λₜ ∈ (0, 1)
+    theta: (B, L, H, N//2)   输入依赖旋转步长 θₜ(xₜ)
+    &quot;&quot;&quot;
+    dtype_in = X.dtype
+    X, B_t, C_t, dt, A, lam, theta = [t.float() for t in (X, B_t, C_t, dt, A, lam, theta)]
+    B_sz, L, H, P, R = X.shape
+    N = B_t.shape[3]
+
+    # 1) 数据依赖 RoPE：将复数相位累积并吸收进 B, C（递推内核保持纯实数！）
+    phi = torch.cumsum(theta, dim=1)                   # (B, L, H, N//2)
+    B_rot = apply_rotary(B_t, -phi)
+    C_rot = apply_rotary(C_t, +phi)
+
+    # 2) 广义指数梯形系数
+    alpha = torch.exp(dt * A[None, None, :])           # (B, L, H)
+    beta = (1.0 - lam) * dt * alpha
+    gamma = lam * dt
+
+    # 3) MIMO 逐 token 递推（状态 H 始终固定为 N×P，强制 FP32 累加）
+    state = X.new_zeros((B_sz, H, N, P))
+    prev_bx = X.new_zeros((B_sz, H, N, P))
+    ys = []
+    for t in range(L):
+        cur_bx = torch.einsum(&quot;bhnr,bhpr-&gt;bhnp&quot;, B_rot[:, t], X[:, t])   # rank-R 更新
+        state = (
+            alpha[:, t, :, None, None] * state
+            + beta[:, t, :, None, None] * prev_bx
+            + gamma[:, t, :, None, None] * cur_bx
+        )
+        prev_bx = cur_bx
+        # 读出 R 路并汇聚
+        y_t = torch.einsum(&quot;bhnr,bhnp-&gt;bhp&quot;, C_rot[:, t], state)
+        ys.append(y_t)
+
+    return torch.stack(ys, dim=1).to(dtype_in)</code></pre></div>
+<hr>
+<h2 id="s4">四、原论文核心实验数据（<code>arXiv:2603.15569</code>）</h2>
+<h3>1. 1.5B 规模语言建模与下游评测（100B tokens 预训练）</h3>
+<div class="table-wrap"><table><thead><tr><th>架构</th><th>变体</th><th>相对 GDN 的下游平均准确率变化</th><th>核心结论</th></tr></thead><tbody><tr><td>Transformer</td><td>标准基线</td><td>较 Mamba-3 MIMO 低 <strong>~2.2 pt</strong></td><td>—</td></tr><tr><td>Mamba-2</td><td>标准基线</td><td>较 Mamba-3 MIMO 低 <strong>~1.9 pt</strong></td><td>—</td></tr><tr><td>Gated DeltaNet (GDN)</td><td>上一代最强线性递推</td><td><code>0.0 pt</code>（基准）</td><td>—</td></tr><tr><td><strong>Mamba-3</strong></td><td><strong>SISO</strong></td><td><strong>+0.6 pt</strong></td><td>仅靠梯形离散 + 复数旋转即反超 GDN</td></tr><tr><td><strong>Mamba-3</strong></td><td><strong>MIMO (<code>R=4</code>)</strong></td><td><strong>+1.8 pt</strong>（比 SISO 再涨 <strong>+1.2 pt</strong>）</td><td>白嫖 Decode 闲置算力，大幅拉开差距</td></tr></tbody></table></div>
+<h3>2. 状态压缩效率（State-Size Scaling）</h3>
+<ul><li><strong>状态减半不掉点</strong>：Mamba-3 用 <strong>一半的状态维度（如 <code>N = 64</code>）</strong> 就能达到 Mamba-2（<code>N = 128</code>）同等甚至更好的语言建模困惑度，直接砍半推理状态显存与 HBM 读带宽！</li></ul>
+<h3>3. 状态追踪（State Tracking / Parity）</h3>
+<ul><li>Mamba-2 在奇偶校验（Parity）等经典状态追踪任务上准确率近乎随机；Mamba-3 借助复数旋转直接达到 <strong>100% 准确</strong>，全面补齐实数 SSM 的理论表达盲区。</li></ul>
+<h3>4. 推理延迟（Custom Triton / CuTe Kernel，BF16，<code>N = 128</code>）</h3>
+<ul><li>Mamba-3 SISO 的解码延迟<strong>低于或持平</strong> Mamba-2 与 Gated DeltaNet，同时生成质量严格占优；MIMO 在增加计算密度的同时仍保持极低解码延迟。</li></ul>
+<hr>
+<h2 id="s5">五、Mamba-3 的边界与向 DeltaNet / GDN 主线的衔接</h2>
+<p>把 <strong>Mamba-1 → Mamba-2 → Mamba-3</strong> 看完整，会发现一条极其清晰的边界：</p>
+<ul><li><strong>SSM 派（Mamba 系列）</strong> 走到了极致：高阶连续离散化（梯形）+ 复数旋转（状态追踪）+ MIMO（吃满 Decode 带宽墙下的算力）；</li><li><strong>但它依然没有采用 Delta Rule 的“先查旧值、算误差、再定向擦除覆盖”机制</strong>——状态写入仍然是加性累加（<code>αₜ·Hₜ₋₁ + ΔWₜ</code>）。</li><li>接下来进入 <strong>GDN → KDA → GDN-2（以及 KDA+）</strong> 这条快权重主线时，你会看到另一套完全不同但高度互补的思路：<strong>把状态矩阵 <code>Sₜ</code> 当成在线梯度下降的键值内存表，专门解决“精准定向擦除与写入干扰”</strong>！</li></ul>
+<footer><span>Efficient Pretrain · 精读笔记</span><a href="../index.html">← 返回目录</a></footer>
+  </main>
+</body>
+</html>

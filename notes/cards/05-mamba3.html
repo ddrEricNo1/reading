@@ -1,0 +1,39 @@
+<section class="visual-card">
+  <div class="visual-card-title">核心图解速览 · Mamba-3 三大手术（梯形离散 × 数据依赖 RoPE × MIMO）</div>
+  <div class="visual-scroll">
+    <svg viewBox="0 0 700 185" width="700" height="185" style="max-width:100%;height:auto;display:block;" xmlns="http://www.w3.org/2000/svg">
+      <!-- Box 1: Trapezoidal -->
+      <rect x="6" y="8" width="222" height="168" rx="8" fill="var(--code-bg)" stroke="var(--accent)"/>
+      <text x="16" y="28" font-size="11.5" font-weight="700" fill="var(--accent)">1. 指数梯形离散化</text>
+      <text x="16" y="50" font-family="var(--font-mono, monospace)" font-size="10" fill="var(--fg)">hₜ = αₜ·hₜ₋₁</text>
+      <text x="16" y="66" font-family="var(--font-mono, monospace)" font-size="10" fill="var(--fg)">   + βₜ·(Bₜ₋₁xₜ₋₁)</text>
+      <text x="16" y="82" font-family="var(--font-mono, monospace)" font-size="10" fill="var(--fg)">   + γₜ·(Bₜxₜ)</text>
+      <text x="16" y="106" font-size="10" fill="var(--muted)">βₜ=(1-λₜ)Δₜαₜ, γₜ=λₜΔₜ</text>
+      <text x="16" y="128" font-size="10.2" fill="var(--fg)">• 内置数据依赖 2-tap 卷积</text>
+      <text x="16" y="146" font-size="10.2" fill="var(--fg)">• 干掉外挂 short conv1d</text>
+      <text x="16" y="164" font-size="10.2" fill="var(--accent)" font-weight="650">• 状态减半打平 Mamba-2</text>
+
+      <!-- Box 2: Complex -> RoPE -->
+      <rect x="238" y="8" width="222" height="168" rx="8" fill="var(--code-bg)" stroke="var(--accent)"/>
+      <text x="248" y="28" font-size="11.5" font-weight="700" fill="var(--accent)">2. 复数旋转 ⇔ 动态 RoPE</text>
+      <text x="248" y="50" font-family="var(--font-mono, monospace)" font-size="10" fill="var(--fg)">Φₜ = ∑ θᵣ(xᵣ)</text>
+      <text x="248" y="66" font-family="var(--font-mono, monospace)" font-size="10" fill="var(--fg)">B̃ₜ = R(-Φₜ) · Bₜ</text>
+      <text x="248" y="82" font-family="var(--font-mono, monospace)" font-size="10" fill="var(--fg)">C̃ₜ = R(+Φₜ) · Cₜ</text>
+      <text x="248" y="106" font-size="10" fill="var(--muted)">递推核仍为纯实数 αₜ·H̃ₜ₋₁</text>
+      <text x="248" y="128" font-size="10.2" fill="var(--fg)">• 零复数算子开销</text>
+      <text x="248" y="146" font-size="10.2" fill="var(--fg)">• 支持符号翻转 / 相位旋转</text>
+      <text x="248" y="164" font-size="10.2" fill="var(--accent)" font-weight="650">• Parity 准确率: 0% → 100%</text>
+
+      <!-- Box 3: MIMO -->
+      <rect x="470" y="8" width="224" height="168" rx="8" fill="var(--code-bg)" stroke="var(--warn)"/>
+      <text x="480" y="28" font-size="11.5" font-weight="700" fill="var(--warn)">3. MIMO 秩-R 更新 (R=4)</text>
+      <text x="480" y="50" font-family="var(--font-mono, monospace)" font-size="10" fill="var(--fg)">Hₜ = αₜ·Hₜ₋₁</text>
+      <text x="480" y="66" font-family="var(--font-mono, monospace)" font-size="10" fill="var(--fg)">   + Bₜ(N×R) @ Xₜ(R×P)</text>
+      <text x="480" y="86" font-size="10" fill="var(--muted)">状态尺寸 N×P 完全不变！</text>
+      <text x="480" y="108" font-size="10.2" fill="var(--fg)">• Decode 算术强度翻 R 倍</text>
+      <text x="480" y="128" font-size="10.2" fill="var(--fg)">• 仍在带宽墙下，不涨延迟</text>
+      <text x="480" y="146" font-size="10.2" fill="var(--fg)">• 比 SISO 再涨 +1.2 pt</text>
+      <text x="480" y="164" font-size="10.2" fill="var(--warn)" font-weight="650">• 1.5B 领先 GDN +1.8 pt</text>
+    </svg>
+  </div>
+</section>
