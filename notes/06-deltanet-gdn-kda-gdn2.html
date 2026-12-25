@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Efficient Pretrain">
+  <title>快权重记忆主线精读：DeltaNet → GDN → KDA → GDN-2（含 KDA+ 稳定性警示）</title>
+  <link rel="stylesheet" href="../assets/site.css">
+  <script>
+(function(){
+  var key = 'ep-theme';
+  var saved = localStorage.getItem(key);
+  if (saved) document.documentElement.setAttribute('data-theme', saved);
+  window.toggleTheme = function() {
+    var cur = document.documentElement.getAttribute('data-theme');
+    var dark = cur ? cur === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+    var next = dark ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem(key, next);
+  };
+})();
+</script>
+</head>
+<body>
+  <div class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="../index.html">Efficient Pretrain</a>
+      <div class="topbar-actions">
+        <a class="nav-pill" href="../index.html">← 目录</a>
+        <button class="theme-btn" type="button" onclick="toggleTheme()">明暗切换</button>
+      </div>
+    </div>
+  </div>
+  <main>
+<header class="hero"><div class="eyebrow">Architecture Note · 约 15 分钟阅读</div><h1>快权重记忆主线精读：DeltaNet → GDN → KDA → GDN-2（含 KDA+ 稳定性警示）</h1></header>
+<details class="toc" open><summary>目录导航（4 节）</summary><ul><li><a href="#s1">一、核心范式切换：从“加性白板”到“先擦后写的在线记忆表”</a></li><li><a href="#s2">二、逐代精解：每一代解决什么痛点、留下什么瓶颈？</a></li><li><a href="#s3">三、GDN 极简 Chunkwise WY PyTorch 参考实现（锚点代码）</a></li><li><a href="#s4">四、四代横向总结与工程实践 Checklist</a></li></ul></details>
+<section class="visual-card">
+  <div class="visual-card-title">核心图解速览 · 快权重四代演进阶梯（DeltaNet → GDN → KDA → GDN-2）</div>
+  <div class="visual-scroll">
+    <svg viewBox="0 0 700 185" width="700" height="185" style="max-width:100%;height:auto;display:block;" xmlns="http://www.w3.org/2000/svg">
+      <rect x="6" y="8" width="164" height="168" rx="7" fill="var(--code-bg)" stroke="var(--accent)"/>
+      <text x="15" y="27" font-size="11.5" font-weight="700" fill="var(--accent)">① DeltaNet (24.06)</text>
+      <text x="15" y="48" font-family="var(--font-mono, monospace)" font-size="9.5" fill="var(--fg)">(I - βkₜkₜᵀ)·Sₜ₋₁</text>
+      <text x="15" y="63" font-family="var(--font-mono, monospace)" font-size="9.5" fill="var(--fg)">+ β·kₜvₜᵀ</text>
+      <text x="15" y="92" font-size="10" fill="var(--fg)">• 先擦旧值再写新值</text>
+      <text x="15" y="110" font-size="10" fill="var(--fg)">• WY 块并行吃满 TC</text>
+      <text x="15" y="128" font-size="10" fill="var(--fg)">• β∈(1,2) 负特征值</text>
+      <text x="15" y="156" font-size="9.8" fill="var(--warn)">痛点: 无全局清场门</text>
+
+      <rect x="180" y="8" width="164" height="168" rx="7" fill="var(--code-bg)" stroke="var(--accent)"/>
+      <text x="189" y="27" font-size="11.5" font-weight="700" fill="var(--accent)">② GDN (24.12)</text>
+      <text x="189" y="48" font-family="var(--font-mono, monospace)" font-size="9.5" fill="var(--fg)">αₜ(I - βkₜkₜᵀ)·Sₜ₋₁</text>
+      <text x="189" y="63" font-family="var(--font-mono, monospace)" font-size="9.5" fill="var(--fg)">+ β·kₜvₜᵀ</text>
+      <text x="189" y="92" font-size="10" fill="var(--fg)">• + 标量全局遗忘 αₜ</text>
+      <text x="189" y="110" font-size="10" fill="var(--fg)">• 清场与精准擦写兼得</text>
+      <text x="189" y="128" font-size="10" fill="var(--fg)">• 工业界最稳基线</text>
+      <text x="189" y="156" font-size="9.8" fill="var(--warn)">痛点: 衰减粒度偏粗</text>
+
+      <rect x="354" y="8" width="164" height="168" rx="7" fill="var(--code-bg)" stroke="var(--accent)"/>
+      <text x="363" y="27" font-size="11.5" font-weight="700" fill="var(--accent)">③ KDA (25.10)</text>
+      <text x="363" y="48" font-family="var(--font-mono, monospace)" font-size="9.5" fill="var(--fg)">(I - βkₜkₜᵀ)Dₜ·Sₜ₋₁</text>
+      <text x="363" y="63" font-family="var(--font-mono, monospace)" font-size="9.5" fill="var(--fg)">+ β·kₜvₜᵀ</text>
+      <text x="363" y="92" font-size="10" fill="var(--fg)">• + 逐通道时钟 Dₜ</text>
+      <text x="363" y="110" font-size="10" fill="var(--fg)">• 特化 DPLR-WY 算子</text>
+      <text x="363" y="128" font-size="10" fill="var(--fg)">• 3:1 MLA 省 75% KV</text>
+      <text x="363" y="156" font-size="9.8" fill="var(--warn)">痛点: 擦写仍共 βₜ</text>
+
+      <rect x="528" y="8" width="166" height="168" rx="7" fill="var(--code-bg)" stroke="var(--warn)"/>
+      <text x="537" y="27" font-size="11.5" font-weight="700" fill="var(--warn)">④ GDN-2 (26.05)</text>
+      <text x="537" y="48" font-family="var(--font-mono, monospace)" font-size="9.2" fill="var(--fg)">(I-kₜ(bₜ⊙kₜ)ᵀ)DₜSₜ₋₁</text>
+      <text x="537" y="63" font-family="var(--font-mono, monospace)" font-size="9.5" fill="var(--fg)">+ kₜ(wₜ⊙vₜ)ᵀ</text>
+      <text x="537" y="92" font-size="10" fill="var(--fg)">• 擦除 bₜ / 写入 wₜ 解耦</text>
+      <text x="537" y="110" font-size="10" fill="var(--fg)">• 多键检索能力最强</text>
+      <text x="537" y="128" font-size="10" fill="var(--warn)" font-weight="650">• 擦除项非对称!</text>
+      <text x="537" y="156" font-size="9.6" fill="var(--warn)">风险: 状态可放大(KDA+修)</text>
+    </svg>
+  </div>
+</section>
+
+<blockquote><p>参考文献：</p><p>- <strong>DeltaNet</strong>：<em>Parallelizing Linear Transformers with the Delta Rule over Sequence Length</em>（Yang et al., NeurIPS 2024, <code>arXiv:2406.06484</code>）</p><p>- <strong>GDN</strong>：<em>Gated Delta Networks: Improving Mamba2 with Delta Rule</em>（Yang, Kautz, Hatamizadeh, ICLR 2025, <code>arXiv:2412.06464</code>）</p><p>- <strong>KDA</strong>：<em>Kimi Linear: An Expressive, Efficient Attention Architecture</em>（Moonshot AI, 2025.10, <code>arXiv:2510.26692</code>）</p><p>- <strong>GDN-2</strong>：<em>Gated DeltaNet-2: Decoupling Erase and Write in Linear Attention</em>（Hatamizadeh, Choi, Kautz, NVIDIA, 2026.05, <code>arXiv:2605.22791</code>）</p><p>- <strong>KDA+</strong>：<em>Understanding and Mitigating Recurrent State Instability</em>（2026.11, <code>arXiv:2611.34051</code>）</p></blockquote>
+<hr>
+<h2 id="s1">一、核心范式切换：从“加性白板”到“先擦后写的在线记忆表”</h2>
+<p>RetNet、Mamba-1/2/3 的写入本质上都是<strong>纯加性叠加</strong>（<code>Sₜ = aₜ·Sₜ₋₁ + kₜvₜᵀ</code>）：往固定大小的状态矩阵里不断叠加键值对，想把同一个键 <code>k</code> 对应的值从 <code>v_old</code> 改成 <code>v_new</code> 时，旧值擦不掉，读出来永远是新旧混合的噪声（<strong>写入干扰 / Write Interference</strong>）。</p>
+<p><strong>DeltaNet 一脉</strong>把 <code>Sₜ ∈ ℝ^(d_k × d_v)</code> 明确当成一张<strong>快权重记忆表（Fast Weight Memory）</strong>，每来一对 <code>(kₜ, vₜ)</code> 做一步在线梯度下降（极小化记忆预测误差 <code>½‖Sᵀkₜ - vₜ‖²</code>）：<strong>先查出旧记忆里存的值 <code>Sₜ₋₁ᵀkₜ</code>，算出残差 <code>vₜ - Sₜ₋₁ᵀkₜ</code>，再按步长写回去！</strong></p>
+<div class="code-block"><div class="code-lang">text</div><pre><code>四代严格嵌套递进公式（统一记号 Sₜ ∈ ℝ^(d_k × d_v)，kₜ 先做 L2 归一化，Dₜ = Diag(αₜ)）：
+
+① DeltaNet (24.06):  Sₜ = (I - βₜ·kₜkₜᵀ)          · Sₜ₋₁ + βₜ·kₜvₜᵀ       [定向精准擦写 + WY 并行]
+② GDN      (24.12):  Sₜ = αₜ · (I - βₜ·kₜkₜᵀ)     · Sₜ₋₁ + βₜ·kₜvₜᵀ       [+ 标量全局快速清场 αₜ]
+③ KDA      (25.10):  Sₜ = (I - βₜ·kₜkₜᵀ) · Dₜ     · Sₜ₋₁ + βₜ·kₜvₜᵀ       [+ 逐通道独立记忆时钟 Dₜ]
+④ GDN-2    (26.05):  Sₜ = (I - kₜ(bₜ⊙kₜ)ᵀ) · Dₜ   · Sₜ₋₁ + kₜ(wₜ⊙vₜ)ᵀ     [+ 逐通道擦除门 bₜ 与写入门 wₜ 解耦]</code></pre></div>
+<hr>
+<h2 id="s2">二、逐代精解：每一代解决什么痛点、留下什么瓶颈？</h2>
+<h3>1. DeltaNet（<code>arXiv:2406.06484</code>）：把 Delta Rule 搬上 Tensor Core</h3>
+<ul><li><strong>解决什么痛点</strong>：早年的 Delta Rule 转移矩阵 <code>Pₜ = I - βₜ·kₜkₜᵀ</code> 是<strong>广义 Householder 矩阵</strong>（非对角），连乘无法像 RetNet/Mamba-2 那样直接展开成简单标量掩码，训练只能逐 token 串行，慢到没法扩展。</li><li><strong>核心突破（Compact WY / UT 分块表示）</strong>：借用数值线性代数中的 <strong>WY 表示</strong>，把块内 <code>C = 64</code> 个连乘 Householder 矩阵打包成 <code>I - WᵀK</code>（只需在片上对一个 <code>64×64</code> 单位下三角矩阵求逆！），从而把整套递推重新改写成 <strong>3 步大块 Tensor Core GEMM + 1 步跨块状态传递</strong>，首次在工业规模跑通 Delta Rule。</li><li><strong>额外理论红利</strong>：若允许 <code>βₜ ∈ (0, 2)</code>（且 <code>‖kₜ‖₂ = 1</code>），对称算子 <code>I - βₜ·kₜkₜᵀ</code> 在 <code>βₜ ∈ (1, 2)</code> 时产生<strong>负特征值（∈ [-1, 0)）</strong>，天然支持状态翻转与状态追踪，且谱范数恒 <code>≤ 1</code> 绝不爆炸！</li><li><strong>遗留痛点</strong>：<strong>没有全局快速清场机制</strong>。上下文切话题或充斥密集噪声时，DeltaNet 只能靠一个个 key 逐条覆盖，很容易出现记忆拥堵与饱和（在真实上下文 S-NIAH-2/3 检索上反而输给带全局遗忘门的 Mamba-2！）。</li></ul>
+<h3>2. GDN — Gated DeltaNet（<code>arXiv:2412.06464</code>）：把 Mamba-2 的全局遗忘嫁接进 DeltaNet</h3>
+<ul><li><strong>核心思路</strong>：一句话——<strong>“全局清场 <code>αₜ</code> + 局部手术 <code>I - βₜkₜkₜᵀ</code>”</strong>！<ul><li><code>αₜ ∈ (0, 1)</code>（每头标量，沿用 Mamba-2 的 <code>exp(-Δ·exp(A_log))</code> 对数衰减）负责在切话题、过噪声段时<strong>一键把整张记忆表打折清空</strong>；</li><li><code>I - βₜkₜkₜᵀ</code> 负责在保留记忆的同时对单个 key 做<strong>精准覆写</strong>。</li></ul></li><li><strong>工程细节（<code>fla</code> / Qwen3-Next 标配）</strong>：<ul><li><code>Q, K</code> 经短因果卷积 <code>Conv1d + SiLU</code> 后<strong>必须做 L2 归一化</strong>（确保 <code>‖kₜ‖₂ = 1</code>，把 <code>I - βₜkₜkₜᵀ</code> 的特征值锁死在 <code>[-1, 1]</code>）；</li><li>输出接 <code>RMSNormGated</code>（带 SiLU 门控）与 3:1 混合全注意力/稀疏注意力（如 Qwen3-Next / Qwen3.8-Next）。</li></ul></li><li><strong>实测表现（1.3B，FineWeb-Edu 100B tokens，Table 3 六项真实检索平均分）</strong>：</li></ul>
+<div class="table-wrap"><table><thead><tr><th>模型类别</th><th>模型（1.3B）</th><th>SWDE</th><th>SQD</th><th>FDA</th><th>TQA</th><th>NQ</th><th>Drop</th><th><strong>6 项平均 ↑</strong></th></tr></thead><tbody><tr><td>纯递推</td><td>RetNet</td><td>14.0</td><td>28.5</td><td>7.0</td><td>54.4</td><td>16.2</td><td>17.3</td><td>22.9</td></tr><tr><td>纯递推</td><td>Mamba-1</td><td>9.8</td><td>25.8</td><td>3.7</td><td>54.3</td><td>14.9</td><td>17.4</td><td>21.0</td></tr><tr><td>纯递推</td><td>DeltaNet</td><td>17.9</td><td>30.9</td><td>18.4</td><td>53.9</td><td>17.3</td><td>18.6</td><td>26.2</td></tr><tr><td>纯递推</td><td>Mamba-2</td><td>19.1</td><td>33.6</td><td>25.3</td><td>61.0</td><td>20.8</td><td>19.2</td><td>29.8</td></tr><tr><td><strong>纯递推</strong></td><td><strong>Gated DeltaNet</strong></td><td><strong>25.4</strong></td><td><strong>34.8</strong></td><td><strong>23.7</strong></td><td><strong>60.0</strong></td><td><strong>20.0</strong></td><td><strong>19.8</strong></td><td><strong>30.6</strong></td></tr><tr><td>全注意力</td><td>Transformer++</td><td>29.5</td><td>38.0</td><td>52.2</td><td>58.3</td><td>22.5</td><td>21.6</td><td>37.0</td></tr><tr><td><strong>混合架构</strong></td><td><strong>Gated DeltaNet-H2</strong></td><td><strong>38.2</strong></td><td><strong>40.4</strong></td><td><strong>50.7</strong></td><td><strong>63.3</strong></td><td><strong>24.8</strong></td><td><strong>23.3</strong></td><td><strong>40.1</strong></td></tr></tbody></table></div>
+<ul><li><strong>遗留的两个瓶颈</strong>：① 衰减 <code>αₜ</code> 仍是<strong>每头一个标量</strong>，同一头内所有 <code>d_k</code> 通道被迫共用同一个记忆半衰期；② 擦除和写入<strong>死绑定在同一个标量 <code>βₜ</code></strong> 上。</li></ul>
+<h3>3. KDA — Kimi Delta Attention（<code>arXiv:2510.26692</code>）：给每个通道装上独立记忆时钟</h3>
+<ul><li><strong>解决 GDN 的第 1 个瓶颈</strong>：把标量 <code>αₜ</code> 升级成<strong>逐通道对角衰减矩阵 <code>Dₜ = Diag(αₜ)</code></strong>（<code>αₜ ∈ [0, 1]^(d_k)</code>）：<ul><li>先按通道衰减 <code>S̃ₜ = Dₜ · Sₜ₋₁</code>（让部分通道管长期文档主题、部分通道管局部语法），再做对称 Delta Rule 更新 <code>Sₜ = (I - βₜ·kₜkₜᵀ)·S̃ₜ + βₜ·kₜvₜᵀ</code>。</li></ul></li><li><strong>硬核工程贡献（特化 Chunkwise DPLR + WY）</strong>：<ul><li><code>Dₜ</code> 和 <code>(I - βₜkₜkₜᵀ)</code> <strong>不再可交换</strong>，转移算子升格为真正的 <strong>DPLR（对角加低秩）</strong>。通用 DPLR 的块并行算法开销极大；Moonshot 利用低秩项同源于 <code>kₜ</code> 的特殊结构，推导出<strong>特化 Chunkwise DPLR-WY 算子</strong>，在不明显拖慢吞吐的情况下实现细粒度记忆管理。</li></ul></li><li><strong>工业界落地实证（Kimi Linear, 48B-A3B MoE）</strong>：采用 <strong>3:1 混合架构（3 层 KDA + 1 层 MLA 全注意力，NoPE）</strong>，在短文、长文检索（RULER）和 RL 扩展上<strong>全面打平甚至反超全注意力基线</strong>，同时 <strong>KV Cache 省 75%</strong>、1M 上下文解码吞吐高达 <strong>6×</strong>。</li><li><strong>唯一剩下的瓶颈</strong>：擦除和写入依然共用同一个标量 <code>βₜ</code>。</li></ul>
+<h3>4. GDN-2（<code>arXiv:2605.22791</code>）与 KDA+ 稳定性警示（<code>arXiv:2611.34051</code>）</h3>
+<ul><li><strong>解决 KDA 剩下的第 2 个瓶颈（擦写解耦）</strong>：继承 KDA 的逐通道衰减 <code>Dₜ = Diag(αₜ)</code>，把单标量 <code>βₜ</code> 拆成两个独立的逐通道向量门：<ul><li><strong>key 轴擦除门 <code>bₜ ∈ [0, 1]^(d_k)</code></strong>：精细决定从旧记忆中抹除哪些 key 坐标；</li><li><strong>value 轴写入门 <code>wₜ ∈ [0, 1]^(d_v)</code></strong>：独立决定新 value 的哪些维度写入记忆（允许“只擦不写”或“轻擦重写”）。</li><li>在 1.3B / 100B FineWeb-Edu 评测中，GDN-2 在 RULER 多键检索（Multi-Key NIAH）与语言建模上优于 GDN 和 KDA；其 Chunkwise WY 算子把对角衰减吸收进非对称擦除因子，并强制<strong>对数衰减累积全程 FP32</strong>。</li></ul></li><li><strong>⚠️ 极其致命的隐藏工程坑（KDA+ 实测披露！）</strong>：<ul><li>仔细看 GDN-2 的擦除算子 <strong><code>I - kₜ(bₜ ⊙ kₜ)ᵀ</code></strong>：因为 <code>bₜ</code> 只乘在了右边的 <code>kₜ</code> 上，<strong>读出方向是 <code>bₜ ⊙ kₜ</code>，修改方向却是 <code>kₜ</code>，擦除矩阵不再对称！</strong></li><li><strong>对称 Householder（DeltaNet / GDN / KDA）</strong>在 <code>βₜ ∈ [0, 2]</code> 时谱范数恒 <code>≤ 1</code>；而<strong>非对称秩一算子的谱范数可以严格 <code>&gt; 1</code></strong>！</li><li>KDA+（日报第 04 篇）实测：8 条 64K GDN-2 预训练轨迹里有 <strong>3 条爆出 loss NaN</strong>，甚至正常跑完的轨迹中状态元素绝对值也超过 <strong><code>10³⁶</code></strong>；关闭全部新写入、用 FP64 回放旧状态依然持续指数放大！因此 <strong>KDA+</strong> 指出必须把逐通道擦除改回<strong>对称结构</strong>，才能同时保住细粒度表达力与长序列稳定性。</li></ul></li></ul>
+<hr>
+<h2 id="s3">三、GDN 极简 Chunkwise WY PyTorch 参考实现（锚点代码）</h2>
+<p>吃透下面 ~30 行代码（直接对应 <code>fla</code> 中的 <code>naive_chunk_gated_delta_rule</code>），再看 KDA 和 GDN-2 就只是在 <code>A_mat</code> 里把标量 <code>g</code> 换成向量 <code>gk</code> / 拆开 <code>b, w</code>：</p>
+<div class="code-block"><div class="code-lang">python</div><pre><code>import torch
+
+def naive_chunk_gdn(q, k, v, g, beta, chunk_size=64):
+    &quot;&quot;&quot;
+    q, k: (B, L, H, K)  已 L2 归一化;  v: (B, L, H, V)
+    g:    (B, L, H)     对数标量衰减 log(αₜ) ≤ 0 (FP32)
+    beta: (B, L, H)     更新步长 βₜ ∈ (0, 2)
+    &quot;&quot;&quot;
+    B_sz, L, H, K = q.shape
+    V = v.shape[-1]
+    C = chunk_size
+    NC = L // C
+    q, k, v = [t.float().view(B_sz, NC, C, H, -1).transpose(2, 3) for t in (q, k, v)]  # (B,NC,H,C,D)
+    g = g.float().view(B_sz, NC, C, H).transpose(2, 3)                                 # (B,NC,H,C)
+    beta = beta.float().view(B_sz, NC, C, H).transpose(2, 3)
+
+    g_cum = torch.cumsum(g, dim=-1)                                                    # 块内对数衰减累积
+    diff = g_cum[..., :, None] - g_cum[..., None, :]
+    tril_strict = torch.tril(torch.ones(C, C, device=q.device, dtype=torch.bool), diagonal=-1)
+    tril_inc = torch.tril(torch.ones(C, C, device=q.device, dtype=torch.bool), diagonal=0)
+
+    # Step 1: 构造 64×64 单位下三角矩阵并求逆 T = (I + strict_tril(β · K Kᵀ ⊙ exp(Δg)))⁻¹
+    k_beta = k * beta.unsqueeze(-1)
+    decay_strict = torch.exp(diff.masked_fill(~tril_strict, -torch.inf))
+    A_mat = torch.einsum(&quot;bnhik,bnhjk-&gt;bnhij&quot;, k_beta, k) * decay_strict
+    eye = torch.eye(C, device=q.device).expand_as(A_mat)
+    T = torch.linalg.solve_triangular(eye + A_mat, eye, upper=False, unitriangular=True)
+
+    # Step 2: WY 变换得到 W, U（一次消去块内 64 步耦合）
+    u = T @ (v * beta.unsqueeze(-1))
+    w = T @ (k_beta * torch.exp(g_cum).unsqueeze(-1))
+
+    # Step 3 &amp; 4: 跨块传 FP32 状态 S + 块内输出 O（全部走 Tensor Core GEMM）
+    S = q.new_zeros((B_sz, H, K, V))
+    decay_inc = torch.exp(diff.masked_fill(~tril_inc, -torch.inf))
+    outs = []
+    for c in range(NC):
+        v_new = u[:, c] - w[:, c] @ S                                   # 扣除入块历史预测误差
+        attn = (q[:, c] @ k[:, c].transpose(-1, -2)) * decay_inc[:, c]
+        o_intra = attn @ v_new
+        o_inter = (q[:, c] * torch.exp(g_cum[:, c]).unsqueeze(-1)) @ S
+        outs.append(o_intra + o_inter)
+
+        # 更新到下一块边界状态
+        g_end = g_cum[:, c, :, -1:]
+        k_end = k[:, c] * torch.exp(g_end - g_cum[:, c]).unsqueeze(-1)
+        S = S * torch.exp(g_end).unsqueeze(-1) + k_end.transpose(-1, -2) @ v_new
+
+    return torch.stack(outs, dim=1).transpose(2, 3).reshape(B_sz, L, H, V)</code></pre></div>
+<hr>
+<h2 id="s4">四、四代横向总结与工程实践 Checklist</h2>
+<div class="table-wrap"><table><thead><tr><th>模型</th><th>衰减粒度</th><th>擦除算子对称性</th><th>擦写解耦</th><th>核心 Kernel</th><th>最大工程注意点</th></tr></thead><tbody><tr><td><strong>DeltaNet</strong></td><td>无全局衰减</td><td>对称（谱范数 <code>≤ 1</code>）</td><td>否（共 <code>βₜ</code>）</td><td>Chunkwise WY</td><td>无清场门，长文密集背景易饱和</td></tr><tr><td><strong>GDN</strong></td><td>Per-head 标量 <code>αₜ</code></td><td>对称（谱范数 <code>≤ 1</code>）</td><td>否（共 <code>βₜ</code>）</td><td>Chunkwise WY</td><td>工业界最稳基线之一；推理须保护慢衰减头 FP32</td></tr><tr><td><strong>KDA</strong></td><td><strong>逐通道对角 <code>Dₜ</code></strong></td><td>对称（谱范数 <code>≤ 1</code>）</td><td>否（共 <code>βₜ</code>）</td><td>特化 DPLR-WY</td><td>3:1 混 MLA 已在 48B MoE 验证；注意对角反向精度</td></tr><tr><td><strong>GDN-2</strong></td><td><strong>逐通道对角 <code>Dₜ</code></strong></td><td><strong>非对称（谱范数可 <code>&gt; 1</code>）</strong></td><td><strong>是（<code>bₜ, wₜ</code>）</strong></td><td>非对称 WY</td><td><strong>强检索但存在旧状态指数放大风险（见 KDA+ 改对称修复）</strong></td></tr></tbody></table></div>
+<p><strong>工程排查三条铁律（与日报第 04 / 06 / 07 篇打通）</strong>：</p>
+<ol><li><strong>精度边界</strong>：<code>g_cum</code>、下三角求逆 <code>T</code>、跨块状态 <code>S</code>、以及对角项反向梯度必须留 <strong>FP32</strong>（cuDNN Blackwell 论文实证）；</li><li><strong>推理状态保护</strong>：逐 token 解码若用 BF16 存状态 <code>S</code>，慢衰减头 <code>&lt; 0.5 ULP</code> 更新会被舍入停滞（至少把最慢 10% 头保留 FP32 或用 Stochastic Rounding）；</li><li><strong>监控状态范数而非只看 Loss</strong>：一旦使用非对称或复杂转移算子，必须逐层逐头监控 <code>max(|S|)</code> 与 Frobenius 范数，防止“Loss 正常但状态已悄悄飙过 <code>10³⁶</code>”。</li></ol>
+<footer><span>Efficient Pretrain · 精读笔记</span><a href="../index.html">← 返回目录</a></footer>
+  </main>
+</body>
+</html>
