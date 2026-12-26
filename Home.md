@@ -15,6 +15,7 @@
 - [ ] [[notes/06-deltanet-gdn-kda-gdn2|06 · 快权重主线：DeltaNet → GDN → KDA → GDN-2（含 KDA+ 失稳警示）]]
 
 ### 三、每日大厂技术报告与工程调研
+- [ ] [[reports/2026-12-26|2026-12-26 日报（10 篇：AttentionIndex / NOSA / FSA / NSD / SLA / KDN / BF16 GProj / Qwen3.8-Next / MXFP8 RL / MoRE）]]
 - [ ] [[reports/2026-12-25|2026-12-25 日报（10 篇：MSA2 / N-LSA / PISA / KDA+ / SDG / cuDNN / Cannot Forget / M4 / FacetMoE / PID-Balancer）]]
 
 ---

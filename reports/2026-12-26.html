@@ -1,0 +1,162 @@
+<!doctype html>
+<!-- generated-from-md -->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Efficient Pretrain">
+  <title>高效架构日报 · 2026-12-26</title>
+  <link rel="stylesheet" href="../assets/site.css">
+  <script>
+(function(){
+  var key = 'ep-theme';
+  var saved = localStorage.getItem(key);
+  if (saved) document.documentElement.setAttribute('data-theme', saved);
+  window.toggleTheme = function() {
+    var cur = document.documentElement.getAttribute('data-theme');
+    var dark = cur ? cur === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+    var next = dark ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem(key, next);
+  };
+})();
+</script>
+</head>
+<body>
+  <div class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="../index.html">Efficient Pretrain</a>
+      <div class="topbar-actions">
+        <a class="nav-pill" href="../index.html">← 目录</a>
+        <button class="theme-btn" type="button" onclick="toggleTheme()">明暗切换</button>
+      </div>
+    </div>
+  </div>
+  <main>
+<header class="hero"><div class="eyebrow">Daily Research Digest · 2026-12-26 · 约 26 分钟阅读</div><h1>高效架构日报 · 2026-12-26</h1></header>
+<details class="toc" open><summary>本期导航（4 节）</summary><ul><li><a href="#s1">一　原生端到端稀疏注意力</a></li><li><a href="#s2">二　线性注意力：快权重 Memory 管理与实际训练精度/稳定性</a></li><li><a href="#s3">三　MoE 架构、低精度系统与大厂技术报告</a></li><li><a href="#s4">四　本期 10 篇速览与可直接落地的验证清单</a></li></ul></details>
+<p><strong>本期问题</strong>　百万上下文预填充中，当稀疏索引器本身变成 O(N²) 瓶颈时如何加速？快权重状态扩容如何既避免写冲突又不拖慢 GPU/TPU？BF16 注意力为何在训练后期无 NaN 却梯度暴涨千倍？低精度 MoE 强化学习中，为何更高精度的采样器反而扩大了策略偏移？</p>
+<p>本期精选 10 篇 2025 年末至 2026 年 12 月的高效架构论文与大厂技术报告，与 <a href="2026-12-25.html">2026-12-25 日报</a> <strong>零重复</strong>。数值均核对自原论文公开数据，未在本地复跑；每篇末尾给出可直接落地的工程建议。</p>
+<p><strong>建议先读</strong>　排查训练后期梯度炸裂与数值漂移优先看 <strong>05、07、09</strong>；做百万上下文稀疏预填充与 KV 卸载看 <strong>01、02、03</strong>；研究快权重记忆扩容与不确定性写入看 <strong>04、06</strong>；关注大厂下一代混合架构与超细粒度 MoE 路由看 <strong>08、10</strong>。</p>
+<hr>
+<h2 id="s1">一　原生端到端稀疏注意力</h2>
+<h3>01　AttentionIndex · 用因果倒排索引干掉百万上下文里的 O(N²) 稀疏索引器瓶颈</h3>
+<p><a href="https://arxiv.org/abs/2611.02508" target="_blank" rel="noopener">AttentionIndex: Accelerating Learned Sparse Attention with a Causal Inverted-File Index · NVIDIA（Park &amp; Hwu）· arXiv:2611.02508</a></p>
+<p><strong>痛点与实现</strong>　DeepSeek-V4-Flash、GLM-5.3 等生产级原生稀疏注意力模型（如 DSA）依赖轻量索引器为每个 query 选出 Top-k key。但在 1M token 预填充时，索引器仍需对全部前缀做穷举打分，耗时反而超过整个预填充阶段的一半。此前按连续块粗筛的方法（如 HiSA）在固定候选预算下，随上下文拉长召回率断崖式下跌。AttentionIndex 在预填充过程中动态维护一个<strong>因果倒排文件索引（Causal IVF）</strong>：按语义相似度把索引器的 key 动态聚类分组，新生成的 key 立刻可查且维护开销低，打破了按物理位置连续分块的召回瓶颈。</p>
+<p><strong>实测数据</strong></p>
+<ul><li><strong>1M token 预填充吞吐</strong>：在 GLM-5.3 与 DeepSeek-V4-Flash 两个生产级模型上，相对穷举打分实现 <strong>1.3× – 1.8×</strong> 预填充吞吐提升。</li><li><strong>Top-k 召回与任务精度</strong>：在与 HiSA 吞吐相差 5% 以内的同等预算下，AttentionIndex 多找回 <strong>+17.0 个百分点</strong>（GLM-5.3）与 <strong>+10.0 个百分点</strong>（DeepSeek-V4-Flash）的真实穷举 Top-k，在长上下文端到端评测上最高领先 HiSA <strong>+18.4 个百分点</strong>。</li></ul>
+<p><strong>工程建议</strong>　在 128K 以上长上下文压测原生稀疏模型时，务必把「索引器打分」「Top-k 选块」「主注意力计算」拆开 profile。若索引器占比超过 30%，优先评估动态 IVF 类语义倒排，而不是盲目增大物理分块尺寸。</p>
+<hr>
+<h3>02　NOSA · 为 CPU–GPU KV 卸载原生共设计的可训练稀疏注意力</h3>
+<p><a href="https://arxiv.org/abs/2510.13602" target="_blank" rel="noopener">NOSA: Native and Offloadable Sparse Attention · 清华大学（Huang et al.）· EMNLP 2026 · arXiv:2510.13602</a></p>
+<p><strong>痛点与实现</strong>　长文本大批量解码受限于 GPU 显存，把 KV cache 放到 CPU 内存按需拉取是常见解法。但「免训练卸载」在长生成任务上易因稀疏模式失配导致质量塌陷；而「普通可训练稀疏注意力」选块无约束，跨步 PCIe 传输零散且带宽打满。NOSA 利用可训练稀疏注意力在相邻解码步间天然存在强局部性的特征，把选块结构化拆分为<strong>查询感知（Query-Aware）</strong>与<strong>查询无关（Query-Agnostic）</strong>两部分，从算法层显式上界约束每步 CPU–GPU 的 KV 传输量，同时保持推理与训练计算严格一致，并配套推出卸载推理引擎 <strong>NOSI</strong> 优化内存布局与 PCIe 流水。</p>
+<p><strong>实测数据</strong></p>
+<ul><li>在 1B、3B、8B 三个规模的 LLM 上，通用、长输入与长生成任务均接近无损，全面优于免训练及现有可训练 KV 卸载基线。</li><li>解码吞吐最高达到 Full Attention 的 <strong>5.04×</strong>、InfLLMv2 的 <strong>1.92×</strong>、ShadowKV 的 <strong>1.83×</strong>。</li></ul>
+<p><strong>工程建议</strong>　如果业务场景是「高并发长上下文解码 + 显存受限」，不要等训练完再用 ShadowKV 类事后启发式卸载补救；预训练或长文继续训练阶段就应把跨步 KV 命中率（step-to-step cache reuse）作为显式约束项。</p>
+<hr>
+<h3>03　FSA · 反转循环顺序，解决原生稀疏注意力在小 GQA 分组上的 Tensor Core 空转</h3>
+<p><a href="https://arxiv.org/abs/2508.18224" target="_blank" rel="noopener">FSA: An Alternative Efficient Implementation of Native Sparse Attention Kernel · Ran Yan, Youhe Jiang, Binhang Yuan 等 · ICLR 2026 · arXiv:2508.18224</a></p>
+<p><strong>痛点与实现</strong>　原始 NSA（Native Sparse Attention）内核的外层遍历 query、内层聚合同一 GQA 组内的多头去共享 KV 块，这要求每个 GQA 分组内有足够多的 query head 才能填满 Tensor Core 的矩阵瓦片（否则大量零填充导致算力空转）。但当代主流模型普遍采用较小的 GQA 分组（例如 4 或 8 个 query head 共享 1 个 KV head）。<strong>FSA（Flash Sparse Attention）</strong>反转了两层循环顺序：外层按 KV 块遍历，内层把选中该 KV 块的非连续 query token 紧凑打包送入 Tensor Core，并配合解耦式在线 softmax 完成规约，彻底解绑了对大 GQA 分组尺寸的依赖。</p>
+<p><strong>实测数据</strong>（对比原版 NSA 内核）</p>
+<ul><li><strong>算子级延迟</strong>：最高降低 <strong>3.5×</strong>（平均 <strong>1.6×</strong>）。</li><li><strong>端到端训练</strong>：在主流 LLM 配置上最高加速 <strong>1.25×</strong>（平均 <strong>1.09×</strong>）。</li><li><strong>生成预填充阶段</strong>：最高加速 <strong>1.36×</strong>（平均 <strong>1.11×</strong>）。</li></ul>
+<p><strong>工程建议</strong>　复现或魔改 NSA / DSA 类稀疏内核时，若目标模型 GQA 分组数 ≤ 8（如 Qwen / Llama 常见配置），千万不要照搬原论文「按头堆满瓦片」的排布，直接采用 FSA 的「KV 外循环 + 动态打包 Q 块」思路可以白捡近一倍算子收益。</p>
+<hr>
+<h2 id="s2">二　线性注意力：快权重 Memory 管理与实际训练精度/稳定性</h2>
+<h3>04　Native Sparse DeltaNet (NSD) · 4 KiB 硬件对齐分页 + 双表记忆，打破快权重容量与散读墙</h3>
+<p><a href="https://arxiv.org/abs/2612.30355" target="_blank" rel="noopener">Native Sparse DeltaNet: Scaling Recurrent State via Hardware-Aligned Paging · Lele Yang, Muxi Diao, Zhonghao Yan 等 · arXiv:2612.30355</a></p>
+<p><strong>痛点与实现</strong>　快权重递推网络面临双重上限：一方面，所有历史挤在单一固定矩阵里会引发严重联想写冲突；另一方面，试图按行做稀疏寻址扩容时，非连续内存访问会彻底毁掉 GPU 带宽。<strong>NSD</strong> 从软硬件协同破局：</p>
+<ol><li><strong>4 KiB 硬件对齐矩阵分页</strong>：将庞大的递推记忆切分为连续的 <strong>4 KiB 矩阵页</strong>，严丝合缝对齐现代硬件内存页与总线传输粒度，消除散读碎片。</li><li><strong>门控双表结构（Gated Dual-Table）</strong>：把记忆拆成<strong>只读预训练记忆表</strong>与<strong>零衰减、写时复制（Copy-on-Write）会话记忆表</strong>，并由局部预测残差门控决定会话写入，从根源隔离世界知识与当前长对话记忆的相互覆盖。</li></ol>
+<div class="code-block"><div class="code-lang">text</div><pre><code>快权重双表读取与残差门控写入（概念结构）：
+  y_t     = (M_pretrain[page(k_t)] + M_session[page(k_t)]) · q_t
+  r_t     = v_t - M_session[page(k_t)] · k_t          # 局部预测残差
+  g_t     = gate(r_t, x_t)                             # 残差驱动写入门
+  M_session[page(k_t)] ← CopyOnWrite(M_session, k_t, r_t, g_t)  # 零衰减会话页更新</code></pre></div>
+<p><strong>实测数据</strong></p>
+<ul><li><strong>训练效率</strong>：相比非对齐按行寻址，4 KiB 分页使块稀疏 WY 训练提速 <strong>5.9×</strong>。</li><li><strong>主机内存会话解码</strong>：将活跃会话页卸载到主机内存，可削减最高 <strong>85%</strong> GPU 显存占用，同时保留超过 <strong>96%</strong> 的纯 GPU 驻留吞吐。</li><li><strong>长程检索与通用能力</strong>：0.13B / 0.4B 规模下十项零样本平均分超过 3:1 混合的 KDA + Full GQA；1.3B 模型仅在 4K 长度预训练、直接外推到 <strong>64K 测试</strong>时，RULER 答案 token 平均准确率从 <strong>20.9% 跃升至 53.0%</strong>，PG19 困惑度从 <strong>44.99 降至 40.52</strong>；单针流式检索在恒定峰值显存下验证至 <strong>10M token</strong>。</li></ul>
+<p><strong>工程建议</strong>　把操作系统虚拟内存的「4 KiB 分页 + Copy-on-Write」引入快权重状态管理是非常漂亮的系统抽象。后续在 RTX 5090 / H200 上做大状态线性注意力实验时，优先按页对齐张量布局，而非在逻辑上追求细粒度逐行稀疏。</p>
+<hr>
+<h3>05　Systolic Linear Attention (SLA) · 为 TPU 脉动阵列重塑 FP32 块倍增求逆的 Gated Delta 算子</h3>
+<p><a href="https://arxiv.org/abs/2611.06828" target="_blank" rel="noopener">Systolic Linear Attention: Co-Designing Tile-Grouped Gated Delta Attention for TPUs · Gagik Amirkhanyan, Nuojin Cheng · arXiv:2611.06828</a></p>
+<p><strong>痛点与实现</strong>　GDN / KDA 的标准块并行（WY 表示）内核高度面向 GPU 的小 Tensor Core 瓦片与高速向量寄存器优化。直接搬到 Google TPU（配备宽达 <strong>256×256 的脉动矩阵单元 MXU</strong>，但向量单元 VPU 相对较慢）时，块内三角矩阵求解和逐通道衰减缩放会严重卡死在 VPU 上，且低精度迭代求逆容易引入数值误差。<strong>SLA</strong> 提出三项软硬协同改动：</p>
+<ol><li><strong>片上融合的精确 FP32 递归块倍增求逆（Block-Doubling Inversion）</strong>：放弃串行向量三角回代，完全通过 MXU 块矩阵乘法执行精确的 FP32 块倍增求逆，并把前向求逆与反向复用融合进单一片上 VMEM 内核，既杜绝了精度漂移又消除了中间 HBM 落盘。</li><li><strong>瓦片分组衰减（Tile-Grouped Decay）与分组 Value 头</strong>：让 R 个头共享块内求逆结构，将昂贵的块求逆次数减少 <strong>R 倍</strong>。</li></ol>
+<div class="code-block"><div class="code-lang">text</div><pre><code>下三角块矩阵精确 FP32 块倍增求逆（递归思路，全在 MXU 上完成）：
+  将 C×C 单位下三角矩阵 L 均分为四块：
+       ┌ L₁₁   0  ┐
+   L = │          │
+       └ L₂₁  L₂₂ ┘
+
+  其精确逆矩阵无须串行回代，只需 2 次子块递归求逆 + 2 次 MXU 矩阵乘：
+        ┌       L₁₁⁻¹             0   ┐
+  L⁻¹ = │                             │
+        └ -L₂₂⁻¹ · L₂₁ · L₁₁⁻¹   L₂₂⁻¹ ┘</code></pre></div>
+<p><strong>实测数据</strong>（TPU v7x）</p>
+<ul><li>2 阶段 <code>SLA-R4</code> 配置比开源 MaxText KDA 快 <strong>2.1× – 2.6×</strong>，比开源 Tokamax KDA 快 <strong>1.4× – 2.4×</strong>。</li><li>临时 HBM 显存占用减少 <strong>49% – 61%</strong>。</li></ul>
+<p><strong>工程建议</strong>　即便主力卡是 GPU 而非 TPU，<strong>「块倍增 FP32 精确求逆 + VMEM/SRAM 融合复用」</strong>的思想对 Blackwell（更大 Tensor Core 瓦片）同样有极高参考价值：在 <code>fla</code> 自定义内核时，用纯矩阵乘块倍增替换标量/向量前代求逆，是同时提升算力利用率与 FP32 数值精度的标准手法。</p>
+<hr>
+<h3>06　Kalman Delta Networks (KDN) · 用卡尔曼增益与莫比乌斯扫描为快权重引入「记忆不确定性」</h3>
+<p><a href="https://arxiv.org/abs/2609.07816" target="_blank" rel="noopener">Kalman Delta Networks: Uncertainty-aware Associative Memory · 耶鲁大学（Ngoc Bui, Tinglin Huang, Rex Ying）· arXiv:2609.07816</a></p>
+<p><strong>痛点与实现</strong>　DeltaNet、GDN、KDA 的写入步长 β_t 只取决于当前输入 token，完全不知道记忆矩阵里某条旧键值关系「已经被反复证实过（高置信）」还是「从未见过（高不确定）」，导致高频核心事实极易被后续单次噪声观测洗掉。KDN 将快权重联想记忆严格建模为<strong>线性高斯状态空间模型</strong>，借助卡尔曼滤波同时递推状态均值 S_t 与后验协方差 P_t，用<strong>卡尔曼增益</strong>自动按「记忆不确定度 / 观测噪声」比例分配写入权重（作者证明标准 Delta Rule 只是用 token 预测的各向同性标量替代协方差的特例）。</p>
+<p>直接递推稠密 Riccati 协方差矩阵无法并行。作者提出两种扫描友好的近似：<strong>对角 KDN</strong>（通过在线平均场变分推断投影到对角高斯，每头仅多存 <code>O(d_k)</code> 维不确定度向量）与<strong>各向同性 KDN</strong>（每头仅多存 <code>O(1)</code> 标量）。关键数学发现是二者的不确定度递推均构成<strong>莫比乌斯变换（Möbius Map）</strong>，因此满足结合律，可用 <code>O(log L)</code> 深度并行关联扫描高效训练。</p>
+<div class="code-block"><div class="code-lang">text</div><pre><code>不确定性感知快权重更新（对角 / 各向同性卡尔曼增益直觉）：
+  预测协方差：  p̄_t   = a_t² · p_{t-1} + q_t               # 随衰减与过程噪声累积不确定度
+  卡尔曼增益：  K_t   = (p̄_t · k_t) / (k_tᵀ (p̄_t ⊙ k_t) + r_t)
+  状态更新：    S_t   = a_t · S_{t-1} + (v_t - a_t · S_{t-1} · k_t) · K_tᵀ
+  后验协方差：  p_t   = (1 - K_t ⊙ k_t) ⊙ p̄_t              # 反复观测后不确定度下降，抗噪声覆盖
+  # 注：标量 / 逐通道协方差更新可写成 2×2 矩阵的莫比乌斯复合，支持并行扫描</code></pre></div>
+<p><strong>实测数据</strong></p>
+<ul><li>在 <strong>750M</strong> 与 <strong>1.3B</strong> 两个参数规模的受控预训练实验中，对角 KDN 与各向同性 KDN 在语言建模困惑度与下游任务平均准确率上均稳定超越基线 SOTA 线性注意力模型。</li></ul>
+<p><strong>工程建议</strong>　相比直接扩宽大状态矩阵，为每头增加仅 <code>O(d_k)</code> 或 <code>O(1)</code> 的置信度状态（几乎零额外显存）就能显著缓解快权重被噪声覆盖的问题。复现时重点测试「高频事实反复出现后插入干扰噪声」的合成压力集，验证卡尔曼增益的保护效果。</p>
+<hr>
+<h3>07　Broken Symmetry in BF16 Attention · 揭秘 FlashAttention 后期无 NaN 却梯度暴涨千倍的元凶</h3>
+<p><a href="https://arxiv.org/abs/2609.34272" target="_blank" rel="noopener">Broken Symmetry in BF16 Attention: Why FlashAttention Gradients Blow Up Late in Training · Rutgers / CMU / Oracle / NYU / MBZUAI（Junlin Chen, Eric P. Xing, Hongyi Wang 等）· arXiv:2609.34272</a></p>
+<p><strong>痛点与实现</strong>　在大规模预训练后期（例如 450M 模型训到 ~25B token 后），采用标准 BF16 融合注意力内核（如 FlashAttention-3）的模型常出现诡异故障：<strong>全程没有一个 NaN 或数值溢出，梯度范数却突然暴涨 1,000 倍</strong>，最终导致 loss 永久性退化。作者通过精确误差分解定位出两条隐蔽的误差通道：</p>
+<ol><li><strong>前向保存输出误差</strong>：前向 softmax 中的融合乘加（FMA）舍入偏差。</li><li><strong>反向守恒律破缺（主因）</strong>：精确数学中，softmax 分数梯度矩阵的每一行必须严格满足<strong>零行和守恒律（<code>1ᵀ g = 0</code>）</strong>，它保证了平移不变性（即 query 梯度对所有 key 的均值偏移免疫）。但融合内核把分数梯度截断回 BF16 后，舍入误差会留下微小的非零行质量；到了训练后期，key 范数变大且注意力高度尖锐（接近 one-hot），这丁点泄露质量乘上巨大的均值 key 后形成正反馈，直接引爆 query 梯度。</li></ol>
+<p>作者提出 <strong>Gauge Projection（GProj）</strong>：在 BF16 截断后对每行施加两次秩一（rank-1）投影修正，强制恢复零行和守恒。</p>
+<div class="code-block"><div class="code-lang">text</div><pre><code>Softmax 反向零行和守恒律破缺与 GProj 修复：
+  精确数学守恒律：   Σ_j g_{i,j} = 0     （因此 Σ_j g_{i,j} · (k_j + μ_k) = Σ_j g_{i,j} · k_j）
+  BF16 截断后破缺：  ε_i = Σ_j g̃_{i,j} ≠ 0
+                     ⇒ dQ_i 混入寄生爆炸项  ε_i · μ_k   （后期 ||μ_k|| 极大且注意力尖锐时放大幅度达 10³×）
+  GProj 修复：       对每行做两次 rank-1 投影校正，将 ε_i 压回 0，恢复与 FP32 一致的平移不变性</code></pre></div>
+<p><strong>实测数据</strong></p>
+<ul><li>将 query / key 梯度的中位相对误差从 <strong>&gt;200% 骤降至 ~0.3%</strong>，与纯 FP32 注意力行为完全对齐。</li><li>单步训练时间额外开销仅 <strong>~4.7%</strong>，彻底消除训练后期的静默梯度暴涨。</li></ul>
+<p><strong>工程建议</strong>　这篇论文对所有做长周期预训练（含混合架构中的全注意力层）的工程师都是必读警钟：<strong>不要把「无 NaN」等同于「BF16 内核数值安全」</strong>。在监控面板中直接加入注意力层 <code>||mean(K)||</code> 与反向 <code>|Σ_j dS_{i,j}|</code> 诊断指标，一旦发现后期 grad norm 莫名尖峰，优先用 FP32 对照复放单层注意力反向。</p>
+<hr>
+<h2 id="s3">三　MoE 架构、低精度系统与大厂技术报告</h2>
+<h3>08　Qwen3.8-Next 架构报告 · 损失、效率与稳定性的联合工程设计（3:1 GDN+QSA + 51B 片外 N-gram + Muon）</h3>
+<p><a href="https://arxiv.org/abs/2608.30320" target="_blank" rel="noopener">On the Design of Qwen3.8-Next Architecture: Evaluation, Efficiency, and Training Stability · 阿里通义 Qwen Team · arXiv:2608.30320</a></p>
+<p><strong>核心配置与实现</strong>　这是通义千问团队披露下一代主力架构（<strong>Qwen3.8-Flash-Next</strong>，预告 Qwen4 家族路线）的重磅工程报告，总参 <strong>125B</strong>、每 token 激活 <strong>6B</strong>，外加 <strong>51B</strong> 驻留在主机内存的片外 N-gram 嵌入表：</p>
+<ol><li><strong>3:1 混合 + 分阶段替换 QSA</strong>：预训练期采用每 4 层「3 层 Gated DeltaNet + 1 层全局注意力」；进入长文继续预训练期后，将全局注意力替换为 <strong>Qwen Sparse Attention（QSA）</strong>——使用轻量压缩索引器按微块（micro-block）粒度打分，避开逐 token 索引器的巨额开销。</li><li><strong>4 路门控残差（Gated Residual, GR）</strong>：把主干残差流拓宽为 4 条分支，并通过逐元素动态门控读取，增强信息路由与梯度流动。</li><li><strong>51B 片外主机内存 N-gram 嵌入</strong>：在主干外部挂接单层 N-gram 查表并从 CPU DRAM 异步预取，将纯词表记忆容量与昂贵的加速器 HBM/计算彻底解耦。</li><li><strong>架构 × Muon 优化器协同</strong>：将 Muon 与新架构联合调优，显著推高最优学习率与最优 batch size，彻底省去 batch-size warmup，并大幅提升压力测试下的训练稳定性。</li></ol>
+<p><strong>实测数据</strong></p>
+<ul><li><strong>跨代效率飞跃</strong>：在 14 项预训练基准上，125B-A6B 在 8 项上反超前代 <strong>397B-A17B</strong>，其余 6 项最大差距不超过 <strong>2.6 分</strong>，但仅消耗 <strong>1/3 激活参数</strong>、<strong>1/3 训练 token</strong> 与约 <strong>1/9 训练 FLOPs</strong>。</li><li><strong>关键反直觉发现</strong>：<strong>验证集 loss 与下游任务精度并非始终同向</strong>——盲目扩大 N-gram 词表会让交叉熵 loss 单调下降，但下游基准准确率会很快饱和。报告强调必须沿「loss+评测」「训练/预填充/解码成本」「最优超参迁移与稳定性」三轴联合做架构消融。</li></ul>
+<p><strong>工程建议</strong>　做架构消融切忌只盯单一验证 loss！凡涉及记忆外挂（N-gram / 检索记忆 / 超大词表）的改动，必须同步挂钩知识密集与推理两类下游探针，并重新扫一遍学习率与 batch size 边界（否则新架构在旧 AdamW 超参下极易被误杀）。</p>
+<hr>
+<h3>09　Blackwell 端到端 MXFP8 强化学习 · 采样器与训练器量化网格对齐，比单边用 BF16 更稳</h3>
+<p><a href="https://arxiv.org/abs/2610.34915" target="_blank" rel="noopener">End-to-End MXFP8 Reinforcement Learning on Blackwell: What Matching Buys, When It Pays Off, and How It Fails · Wengee Zhang · arXiv:2610.34915</a></p>
+<p><strong>痛点与实现</strong>　在 MoE 后训练 RL 流水线（<code>verl</code>：Megatron / Transformer Engine 训练 + vLLM / SGLang 采样）中，一个经典工程误区是「采样用更高精度的 BF16、训练用更快的 FP8/MXFP8」以为更保真。本文在 NVIDIA <strong>Blackwell B200</strong> 上对 Qwen3-8B（稠密）和 <strong>Qwen3-30B-A3B（MoE）</strong> 做了系统的端到端 MXFP8 RL 实证，揭示了<strong>量化网格对齐（Grid Matching）的核心定律</strong>：当训练侧以 MXFP8 网格运行时，让采样器也严格对齐到同一套 MXFP8 网格，其策略分布偏移（train–rollout KL divergence）反而显著低于单边使用更高精度的 BF16 采样器！</p>
+<p><strong>实测数据</strong>（NVIDIA B200）</p>
+<ul><li><strong>速度收益</strong>：端到端 MXFP8 将 MoE RL 单步总耗时缩短 <strong>10.7%</strong>，将 rollout 生成阶段耗时缩短 <strong>24%</strong>（但论文也诚实指出失败边界：在短序列稠密负载下，受主机–GPU 通信与启动开销限制，反而可能慢约 <strong>~5%</strong>）。</li><li><strong>KL 对齐定量证据</strong>：在固定权重的稠密引擎对照中，把采样器一半线性层对齐到训练网格，train–rollout KL 降低 <strong>11%</strong>；全部线性层对齐时降低 <strong>16%</strong>。在 <strong>MoE 模型</strong>上，量化网格失配会直接导致<strong>第 1 步的初始 KL 散度翻倍（2×）</strong>。</li></ul>
+<p><strong>工程建议</strong>　部署 FP8/MXFP8 MoE 强化学习（如 GRPO/PPO）时，把「训练侧与 rollout 引擎采用完全一致的量化配方与缩放网格」列为上线红线，第 0 步先用同一批 prompt 对齐检验 logprob 与 KL 散度，绝不要混搭不同量化粒度。</p>
+<hr>
+<h3>10　MoRE · 硬件感知低秩路由，破解超细粒度 MoE 的路由器 O(M·h) 瓶颈</h3>
+<p><a href="https://arxiv.org/abs/2609.36301" target="_blank" rel="noopener">MoRE: Scaling Mixture of Experts with Hardware-Aware Low-Rank Routing · 宾夕法尼亚大学（Honam Wong, Surbhi Goel, Enric Boix-Adserà）· arXiv:2609.36301</a></p>
+<p><strong>痛点与实现</strong>　当代 MoE 明显走向「更小、更多专家（大 M）」。当专家数量 M 扩到数千甚至上万时，看似不起眼的线性门控路由器 <code>W_router ∈ R^(h × M)</code> 每 token 开销高达 <code>Θ(M·h)</code>，反而反客为主成为整个 MoE 层的计算与显存带宽瓶颈。<strong>MoRE（Mixture of Rank-reduced-routed Experts）</strong>通过一个秩为 <code>r</code> 的瓶颈层对路由器权重做低秩分解，将路由开销降至 <code>O((h + M)·r)</code>：</p>
+<div class="code-block"><div class="code-lang">text</div><pre><code>标准线性路由 vs MoRE 低秩融合路由（每 token 开销对比）：
+  标准路由：   logits = x · W_router                     # 复杂度 Θ(M · h)
+  MoRE 路由：  z = x · U    (h → r)
+               logits = z · V  (r → M)                   # 复杂度 O((h + M) · r)
+  # 当 r = Θ(log M) 时，在相同激活 FLOPs 预算下可解锁 Θ(h / r)× 更多的细粒度专家
+  # 推理时用定制融合 Triton 内核把 z 留在片上 SRAM，避免读写 HBM</code></pre></div>
+<ul><li><strong>理论保证</strong>：基于高斯记忆模型证明，在固定激活专家数时，仅需对数级秩 <code>r = Θ(log M)</code> 即可充分（且在精度因子内必要）保持路由表达力与负载均衡。</li><li><strong>硬件融合</strong>：为防止低秩分解产生额外的 HBM 往返读写抵消理论 FLOPs 收益，作者编写了<strong>定制融合 Triton 推理内核</strong>，将中间隐向量留在片上完成两次小投影与 Top-k 选择。</li></ul>
+<p><strong>实测数据</strong></p>
+<ul><li>在相同激活 FLOPs 下支持 <code>Θ(h / r)×</code> 倍扩展专家数量；预训练后的合成电话簿记忆任务及知识密集型问答（如 TriviaQA）的事实记忆能力大幅提升，同时完全保持原有推理能力无损。</li></ul>
+<p><strong>工程建议</strong>　当规划超过 512 个细粒度专家的 MoE 架构（尤其是内存层 / 超细专家路由）时，路由器本身的显存带宽已成为真实墙。优先测试 <code>r ≈ 32–64</code> 的低秩融合路由内核，并把投影与 Top-k 融合进单个 Triton kernel，切忌拆成两次独立 PyTorch <code>nn.Linear</code>。</p>
+<hr>
+<h2 id="s4">四　本期 10 篇速览与可直接落地的验证清单</h2>
+<div class="table-wrap"><table><thead><tr><th>#</th><th>论文 / 报告</th><th>赛道</th><th>核心机制</th><th>关键量化指标（原论文报告）</th></tr></thead><tbody><tr><td>01</td><td><strong>AttentionIndex</strong> (<code>2611.02508</code>)</td><td>稀疏注意力</td><td>动态因果倒排索引（Causal IVF）</td><td>1M 预填充 <strong>1.3×–1.8×</strong>；长文精度比 HiSA 最高 <strong>+18.4 pp</strong></td></tr><tr><td>02</td><td><strong>NOSA / NOSI</strong> (<code>2510.13602</code>)</td><td>稀疏注意力</td><td>Query 感知+无关拆分约束 PCIe 传输</td><td>解码吞吐最高 <strong>5.04×</strong> FullAttn / <strong>1.83×</strong> ShadowKV</td></tr><tr><td>03</td><td><strong>FSA</strong> (<code>2508.18224</code>)</td><td>稀疏注意力</td><td>反转 KV 外循环 + 紧凑打包 Q 块</td><td>算子延迟降 <strong>3.5×</strong>（均 1.6×）；训练 <strong>1.25×</strong>、预填充 <strong>1.36×</strong></td></tr><tr><td>04</td><td><strong>NSD</strong> (<code>2612.30355</code>)</td><td>线性快权重</td><td>4 KiB 硬件对齐分页 + 零衰减双表</td><td>WY 训练 <strong>5.9×</strong>；64K RULER <strong>20.9%→53.0%</strong>；省 <strong>85%</strong> VRAM</td></tr><tr><td>05</td><td><strong>SLA</strong> (<code>2611.06828</code>)</td><td>线性/精度</td><td>片上精确 FP32 块倍增求逆 + 分组衰减</td><td>TPU v7x 快 <strong>2.1×–2.6×</strong>（vs MaxText KDA）；省 <strong>49%–61%</strong> HBM</td></tr><tr><td>06</td><td><strong>KDN</strong> (<code>2609.07816</code>)</td><td>线性快权重</td><td>卡尔曼增益不确定性 + 莫比乌斯并行扫描</td><td>750M / 1.3B 预训练 PPL 与下游均分全面优于基线</td></tr><tr><td>07</td><td><strong>GProj / BF16</strong> (<code>2609.34272</code>)</td><td>精度/稳定性</td><td>修复 BF16 反向 <code>1ᵀ g = 0</code> 守恒律破缺</td><td>梯度中位误差 <strong>&gt;200%→0.3%</strong>；消除 10³× 炸裂，仅 <strong>+4.7%</strong> 开销</td></tr><tr><td>08</td><td><strong>Qwen3.8-Next</strong> (<code>2608.30320</code>)</td><td>大厂报告</td><td>3:1 GDN+QSA + 4路GR + 51B片外N-gram + Muon</td><td>125B-A6B 以 <strong>1/9 FLOPs</strong> 8/14 项反超 397B-A17B</td></tr><tr><td>09</td><td><strong>MXFP8 RL</strong> (<code>2610.34915</code>)</td><td>MoE/低精度</td><td>Blackwell 端到端 MXFP8 网格对齐</td><td>MoE 步耗时 <strong>-10.7%</strong>、生成 <strong>-24%</strong>；网格失配使步 1 KL <strong>翻倍</strong></td></tr><tr><td>10</td><td><strong>MoRE</strong> (<code>2609.36301</code>)</td><td>MoE 架构</td><td>秩 <code>r=Θ(log M)</code> 低秩路由 + 融合 Triton</td><td>解锁 <code>Θ(h/r)×</code> 更多专家；TriviaQA 事实记忆显著提升</td></tr></tbody></table></div>
+<h3>本期可立即落地的 3 项低成本审计实验</h3>
+<ol><li><strong>BF16 注意力反向守恒律探针（源自 07）</strong>：在你现有的混合或全注意力预训练脚手架中，每 1,000 步抽查 1 个 batch，分别统计各层 <code>||mean(K)||_2</code> 与 BF16 反向分数梯度行和残差 <code>max_i |Σ_j dS_{i,j}|</code>，并在出现尖峰前用 FP32 参考注意力复放同一层对比 <code>dQ</code> 相对误差。</li><li><strong>RL 采样/训练量化网格一致性冒烟（源自 09）</strong>：在启动任何 FP8/MXFP8 MoE 强化学习任务前，用固定权重在 64 条长 prompt 上计算 rollout 引擎与 learner 引擎的 step-0 KL 散度，直接验证对齐网格与混搭 BF16 采样器的 KL 差距。</li><li><strong>单卡 RTX 5090 快权重内核精度/吞吐基线（衔接 04、05、06）</strong>：复用已配好的 <code>fla 0.6.0</code> 环境，在 <code>L = 4K / 16K / 64K</code> 上对比 <code>chunk_gated_delta_rule</code> 的纯 FP32 块求逆 vs 默认精度的前反向输出误差与显存占用，为后续魔改分页状态或卡尔曼增益留好基线。</li></ol>
+<footer><span>Efficient Pretrain · 每日论文与工程调研</span><a href="../index.html">← 返回目录</a></footer>
+  </main>
+</body>
+</html>

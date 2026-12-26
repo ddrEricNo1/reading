@@ -368,7 +368,59 @@ def build(src_root: Path, out_root: Path) -> None:
 
     report_entries: list[dict[str, str]] = []
     if reports_dir.exists():
+        # First, auto-render any reports/*.md that does not have a custom hand-authored HTML.
+        md_stems_rendered: set[str] = set()
+        for md_path in sorted(reports_dir.glob("*.md"), reverse=True):
+            existing_html_path = reports_dir / f"{md_path.stem}.html"
+            is_custom_html = (
+                existing_html_path.exists()
+                and "<!-- generated-from-md -->" not in existing_html_path.read_text(encoding="utf-8")
+            )
+            if is_custom_html:
+                continue
+            raw_md = md_path.read_text(encoding="utf-8")
+            title, summary, body, toc = render_markdown(raw_md)
+            title = title or f"高效架构日报 · {md_path.stem}"
+            char_count = len(re.sub(r"\s+", "", raw_md))
+            read_min = max(3, round(char_count / 450))
+            toc_html = ""
+            if toc:
+                toc_items = "".join(
+                    f'<li><a href="#{hid}">{html.escape(h)}</a></li>' for hid, h in toc
+                )
+                toc_html = f'<details class="toc" open><summary>本期导航（{len(toc)} 节）</summary><ul>{toc_items}</ul></details>'
+            article_html = (
+                f'<header class="hero">'
+                f'<div class="eyebrow">Daily Research Digest · {html.escape(md_path.stem)} · 约 {read_min} 分钟阅读</div>'
+                f"<h1>{html.escape(title)}</h1>"
+                f"</header>\n"
+                f"{toc_html}\n"
+                f"{body}\n"
+                f'<footer><span>Efficient Pretrain · 每日论文与工程调研</span>'
+                f'<a href="../index.html">← 返回目录</a></footer>'
+            )
+            full_html = page_shell(
+                title=title,
+                css_href="../assets/site.css",
+                home_href="../index.html",
+                body_html=article_html,
+                show_back=True,
+            ).replace("<!doctype html>\n", "<!doctype html>\n<!-- generated-from-md -->\n", 1)
+            out_path = out_root / "reports" / f"{md_path.stem}.html"
+            out_path.write_text(full_html, encoding="utf-8")
+            md_stems_rendered.add(md_path.stem)
+            report_entries.append(
+                {
+                    "href": f"reports/{md_path.stem}.html",
+                    "date": md_path.stem,
+                    "title": title,
+                    "desc": summary,
+                }
+            )
+
         for html_path in sorted(reports_dir.glob("*.html"), reverse=True):
+            if html_path.stem in md_stems_rendered:
+                continue
             raw_html = html_path.read_text(encoding="utf-8")
             title, desc = extract_report_meta(raw_html, html_path.stem)
             out_path = out_root / "reports" / html_path.name
@@ -381,6 +433,7 @@ def build(src_root: Path, out_root: Path) -> None:
                     "desc": desc,
                 }
             )
+        report_entries.sort(key=lambda e: e["date"], reverse=True)
 
     def render_cards(entries: list[dict[str, str]], tag: str, meta_key: str) -> str:
         if not entries:
